@@ -1553,9 +1553,9 @@ function PlayerMedia({
     if (embedded && onSelectEpisode) onSelectEpisode(ep, key)
     else if (ep !== episode || key !== episodeKey) go(episodePath(item.id, ep, key), { replace: true })
   }
-  const panelTabs = <div className="player__panel-tabs" role="tablist">
-    <button type="button" role="tab" aria-selected={panelTab === 'episodes'} className="player__panel-tab" onClick={() => setPanelTab('episodes')}>{t.player.episodes}</button>
-    <button type="button" role="tab" aria-selected={panelTab === 'danmu'} className="player__panel-tab" onClick={() => setPanelTab('danmu')}>{extra.danmu}</button>
+  const panelTabs = <div className="player__panel-tabs" role="group">
+    <button type="button" aria-pressed={panelTab === 'episodes'} className="player__panel-tab" onClick={() => setPanelTab('episodes')}>{t.player.episodes}</button>
+    <button type="button" aria-pressed={panelTab === 'danmu'} className="player__panel-tab" onClick={() => setPanelTab('danmu')}>{extra.danmu}</button>
   </div>
   const renderDanmuPicker = (title: ReactNode, close: ReactNode) => <DanmuPicker
     data={danmuData}
