@@ -878,6 +878,91 @@
     gap: var(--sp-2);
   }
 
+  .player__panel-tabs {
+    display: flex;
+    flex: none;
+    gap: var(--sp-4);
+    align-items: center;
+    padding: 0 var(--sp-4) 0 var(--sp-6);
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .player__panel-tab {
+    height: 38px;
+    padding: 0;
+    font-size: var(--fs-15);
+    font-weight: var(--fw-medium);
+    color: var(--c-text-3);
+    cursor: pointer;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+  }
+
+  .player__panel-tab:hover {
+    color: var(--c-text-2);
+  }
+
+  .player__panel-tab[aria-selected='true'] {
+    color: var(--c-text);
+    border-bottom-color: var(--c-accent);
+  }
+
+  .danmu-picker__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-3);
+    min-height: 0;
+    padding: var(--sp-4) var(--gutter) var(--sp-6);
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  .danmu-picker__note,
+  .danmu-picker__summary {
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+  }
+
+  .danmu-picker__summary {
+    font-size: var(--fs-13);
+    color: var(--c-text-2);
+  }
+
+  .danmu-picker__section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .danmu-picker__section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+
+  .danmu-picker__heading {
+    margin: 0;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-medium);
+    color: var(--c-text-3);
+  }
+
+  .danmu-picker__meta {
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+  }
+
+  .danmu-picker__episode {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* ── 鼠标静止：控件淡出、光标隐藏 ── */
   .player[data-idle] {
     cursor: none;

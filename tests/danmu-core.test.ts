@@ -278,6 +278,40 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
     } finally { service.clear() }
   })
 
+  it('keeps episode choices when a matched candidate returns no comments', async () => {
+    const episodes = [
+      { number: 1, title: '第1期', url: 'ep-1' },
+      { number: 2, title: '第2期上', url: 'ep-2' },
+      { number: 2, title: '第2期下', url: 'ep-3' },
+    ]
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async title => [{ id: 'tencent:empty-episodes', platform: 'tencent', platformLabel: '腾讯视频', title, mediaId: 'empty-episodes' }],
+        episodes: async () => episodes,
+        comments: async () => [],
+      },
+      iqiyi: { platform: 'iqiyi', search: async () => [], episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    try {
+      const request = { title: '喜人奇妙夜', type: 'variety' as const, episode: 2, episodeTitle: '第二期上' }
+      const result = await service.fetch(request)
+      expect(result.comments).toEqual([])
+      expect(result.candidateId).toBe('tencent:empty-episodes')
+      expect(result.matchedTitle).toBe('喜人奇妙夜')
+      expect(result.selectedEpisodeIndex).toBe(1)
+      expect(result.episodeOptions?.map(option => option.title)).toEqual(['第1期', '第2期上', '第2期下'])
+
+      const unmatched = await service.fetch({ ...request, episode: 99, episodeTitle: '完全对不上' })
+      expect(unmatched.comments).toEqual([])
+      expect(unmatched.selectedEpisodeIndex).toBeUndefined()
+      expect(unmatched.episodeOptions?.map(option => option.title)).toEqual(['第1期', '第2期上', '第2期下'])
+    } finally { service.clear() }
+  })
+
   it('discards cancelled and superseded desktop requests while they are waiting for metadata', async () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })

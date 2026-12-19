@@ -11,6 +11,7 @@ import {
   MAX_COMMENTS_PER_EPISODE,
   type DanmuCandidate,
   type DanmuCandidateSummary,
+  type DanmuEpisodeOption,
   type DanmuEpisodeLink,
   type DanmuFetchRequest,
   type DanmuFetchResult,
@@ -23,6 +24,15 @@ interface ProviderAdapter {
   search: (keyword: string, signal?: AbortSignal) => Promise<DanmuCandidate[]>
   episodes: (candidate: DanmuCandidate, signal?: AbortSignal) => Promise<DanmuEpisodeLink[]>
   comments: (episodeUrl: string, signal?: AbortSignal, range?: DanmuRange) => Promise<RawDanmuComment[]>
+}
+
+interface EpisodeHint {
+  candidateId: string
+  platform: DanmuPlatform
+  platformLabel: string
+  matchedTitle: string
+  episodeOptions: DanmuEpisodeOption[]
+  selectedEpisodeIndex?: number
 }
 
 const DEFAULT_ADAPTERS: Record<DanmuPlatform, ProviderAdapter> = {
@@ -284,14 +294,26 @@ export class DanmuService {
     request: DanmuFetchRequest,
     range: DanmuRange | undefined,
     signal: AbortSignal,
+    onEpisodeHint?: (hint: EpisodeHint) => void,
   ): Promise<DanmuFetchResult | null> {
     try {
       if (signal.aborted) return null
       const episodes = await this.getCandidateEpisodes(candidate, signal)
       if (signal.aborted) return null
+      const episodeOptions = episodes.map((item, index) => ({ index, number: item.number, title: item.title }))
       const link = request.episodeIndex === undefined
         ? pickEpisodeLink(episodes, request.episode, request.episodeTitle, request.type === 'movie')
         : Number.isInteger(request.episodeIndex) ? episodes[request.episodeIndex] : undefined
+      if (episodeOptions.length) {
+        onEpisodeHint?.({
+          candidateId: candidate.id,
+          platform: candidate.platform,
+          platformLabel: candidate.platformLabel,
+          matchedTitle: candidate.title,
+          episodeOptions,
+          selectedEpisodeIndex: link ? episodes.indexOf(link) : undefined,
+        })
+      }
       if (!link) return null
       let raw = await this.adapters[candidate.platform].comments(link.url, signal, range)
       if (signal.aborted) return null
@@ -309,7 +331,7 @@ export class DanmuService {
         matchedTitle: candidate.title,
         candidateId: candidate.id,
         candidates: [],
-        episodeOptions: episodes.map((item, index) => ({ index, number: item.number, title: item.title })),
+        episodeOptions,
         selectedEpisodeIndex: episodes.indexOf(link),
         totalRaw,
       }
@@ -323,8 +345,9 @@ export class DanmuService {
     request: DanmuFetchRequest,
     range: DanmuRange,
     signal: AbortSignal,
+    onEpisodeHint?: (hint: EpisodeHint) => void,
   ): Promise<DanmuFetchResult | null> {
-    if (candidates.length === 1) return this.tryCandidate(candidates[0]!, request, range, signal)
+    if (candidates.length === 1) return this.tryCandidate(candidates[0]!, request, range, signal, onEpisodeHint)
     if (signal.aborted) return null
 
     return new Promise(resolve => {
@@ -347,7 +370,7 @@ export class DanmuService {
       for (const candidate of candidates) {
         const controller = new AbortController()
         controllers.push(controller)
-        this.tryCandidate(candidate, request, range, controller.signal).then(result => {
+        this.tryCandidate(candidate, request, range, controller.signal, onEpisodeHint).then(result => {
           if (finished) return
           if (result) {
             finish(result)
@@ -442,12 +465,16 @@ export class DanmuService {
         ? candidates.filter(c => c.platform === request.platform).concat(candidates.filter(c => c.platform !== request.platform))
         : candidates
       const tried = new Set<string>()
+      let episodeHint: EpisodeHint | undefined
+      const rememberEpisodeHint = (hint: EpisodeHint) => {
+        if (!episodeHint) episodeHint = hint
+      }
       const attempt = async (candidates: DanmuCandidate[]): Promise<DanmuFetchResult | null> => {
         for (const candidate of candidates) tried.add(candidate.id)
-        if (range && !explicitCandidate && candidates.length > 1) return this.firstCandidate(candidates, request, range, signal)
+        if (range && !explicitCandidate && candidates.length > 1) return this.firstCandidate(candidates, request, range, signal, rememberEpisodeHint)
         for (const candidate of candidates) {
           if (signal.aborted) return null
-          const found = await this.tryCandidate(candidate, request, range, signal)
+          const found = await this.tryCandidate(candidate, request, range, signal, rememberEpisodeHint)
           if (found) return found
         }
         return null
@@ -472,7 +499,7 @@ export class DanmuService {
       }
 
       // Empty provider responses also represent temporary outages. Let a rematch read them again.
-      return { comments: [], candidates: summaries, totalRaw: 0 }
+      return { comments: [], candidates: summaries, totalRaw: 0, ...episodeHint }
     } finally {
       if (this.inflight.get(slot) === controller) this.inflight.delete(slot)
     }
