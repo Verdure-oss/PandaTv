@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { StartupWatchdog } from '../src/renderer/startup-watchdog'
-import { needsStartupSeek, playbackHistory, playbackProgress } from '../src/renderer/player-model'
+import { needsStartupSeek, playbackHistory, playbackProgress, qualityInfoText } from '../src/renderer/player-model'
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
 afterEach(() => vi.useRealTimers())
@@ -61,4 +61,12 @@ it('keeps the current episode and resume position when playback exits before the
   expect(playbackProgress(50, 50, false)).toBeUndefined()
   expect(playbackProgress(50, 51, true)).toBeUndefined()
   expect(playbackProgress(50, 51, false)).toBe(51)
+})
+
+it('formats the quality actually playing from the facts the player has', () => {
+  expect(qualityInfoText({ quality: '1080P', width: 1920, height: 1080, bitrate: 2_400_000 })).toBe('1080P · 1920×1080 · 2.4 Mbps')
+  expect(qualityInfoText({ quality: '720P', bitrate: 1_000_000 })).toBe('720P · 1 Mbps')
+  expect(qualityInfoText({ width: 1280, height: 720 })).toBe('1280×720')
+  expect(qualityInfoText({ width: 0, height: -1, bitrate: Number.NaN })).toBe('')
+  expect(qualityInfoText({})).toBe('')
 })

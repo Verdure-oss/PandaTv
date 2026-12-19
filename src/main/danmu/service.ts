@@ -289,7 +289,9 @@ export class DanmuService {
       if (signal.aborted) return null
       const episodes = await this.getCandidateEpisodes(candidate, signal)
       if (signal.aborted) return null
-      const link = pickEpisodeLink(episodes, request.episode, request.episodeTitle, request.type === 'movie')
+      const link = request.episodeIndex === undefined
+        ? pickEpisodeLink(episodes, request.episode, request.episodeTitle, request.type === 'movie')
+        : Number.isInteger(request.episodeIndex) ? episodes[request.episodeIndex] : undefined
       if (!link) return null
       let raw = await this.adapters[candidate.platform].comments(link.url, signal, range)
       if (signal.aborted) return null
@@ -307,6 +309,8 @@ export class DanmuService {
         matchedTitle: candidate.title,
         candidateId: candidate.id,
         candidates: [],
+        episodeOptions: episodes.map((item, index) => ({ index, number: item.number, title: item.title })),
+        selectedEpisodeIndex: episodes.indexOf(link),
         totalRaw,
       }
     } catch {
@@ -372,6 +376,7 @@ export class DanmuService {
         request.keyword ?? '',
         request.episode,
         request.episodeTitle ?? '',
+        request.episodeIndex ?? '',
         request.platform ?? '',
         request.candidateId ?? '',
         range?.startMs ?? '',

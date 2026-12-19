@@ -1,12 +1,12 @@
 import type { DataSource, HistoryEntry, HomeFeed, MediaItem, Page, Person, Playback, Quality, Settings, UserState } from '../contract/types'
 import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/types'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
-import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
+import type { DanmuCandidateSummary, DanmuEpisodeOption, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
 import type { CustomRoutesApi } from './custom-routes'
 import type { DrpyRoutesApi } from './drpy-routes'
 import type { PlaybackMetric } from './playback-metrics'
 
-export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
+export type { DanmuCandidateSummary, DanmuEpisodeOption, DanmuFetchResult, DanmuPlatform, DanmuTuple }
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
 export type MobilePlatform = 'ios' | 'ipados' | 'android'
 export type AppPlatform = DesktopPlatform | MobilePlatform
@@ -14,6 +14,7 @@ export interface DanmuRequestInput {
   id: string
   episode: number
   episodeTitle?: string
+  episodeIndex?: number
   keyword?: string
   platform?: DanmuPlatform
   candidateId?: string

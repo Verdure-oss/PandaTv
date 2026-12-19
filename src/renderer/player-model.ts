@@ -44,3 +44,15 @@ export function qualityLevelIndex(levels: Array<{ quality?: Quality; index: numb
   if (!matches.length) return undefined
   return matches.reduce((best, level) => (level.bitrate ?? 0) > (best.bitrate ?? 0) ? level : best).index
 }
+
+/** What the viewer is actually watching, not the quality they asked for. */
+export function qualityInfoText(info: { quality?: Quality; width?: number; height?: number; bitrate?: number }): string {
+  const parts: string[] = []
+  if (info.quality) parts.push(info.quality)
+  if (info.width && info.height && info.width > 0 && info.height > 0) parts.push(`${info.width}×${info.height}`)
+  if (info.bitrate && Number.isFinite(info.bitrate) && info.bitrate > 0) {
+    const mbps = info.bitrate / 1_000_000
+    parts.push(mbps >= 1 ? `${mbps.toFixed(1).replace(/\.0$/, '')} Mbps` : `${Math.round(info.bitrate / 1000)} Kbps`)
+  }
+  return parts.join(' · ')
+}

@@ -169,6 +169,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
             type: subject.type,
             episode: input.episode,
             episodeTitle: input.episodeTitle,
+            episodeIndex: input.episodeIndex,
             keyword: input.keyword,
             platform: input.platform,
             candidateId: input.candidateId,

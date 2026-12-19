@@ -25,7 +25,7 @@ import { useFullscreenLayout } from './fullscreen-layout'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
 import { back, episodePath, go, registerBackHandler } from './router'
-import { bufferedRanges, needsStartupSeek, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
+import { bufferedRanges, needsStartupSeek, playbackBuffer, playbackHistory, playbackProgress, qualityInfoText, qualityLevelIndex, resolutionQuality } from './player-model'
 import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
@@ -343,14 +343,16 @@ function PlayerMedia({
   const [danmuData, setDanmuData] = useState<DanmuFetchResult | null>(null)
   const [danmuKeyword, setDanmuKeyword] = useState('')
   const [danmuBlockInput, setDanmuBlockInput] = useState('')
-  const [danmuQuery, setDanmuQuery] = useState<{ keyword?: string; candidateId?: string; revision: number }>({ revision: 0 })
+  const [danmuQuery, setDanmuQuery] = useState<{ keyword?: string; candidateId?: string; episodeIndex?: number; revision: number }>({ revision: 0 })
   const [cancelled, setCancelled] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const fullscreenView = useFullscreenLayout(fullscreen, fullscreenLayout)
   const [idle, setIdle] = useState(false)
   const [osd, setOsd] = useState<{ name: IconName; text: string } | null>(null)
-  const [levels, setLevels] = useState<{ quality: Quality; index: number; bitrate: number }[]>([])
+  const [levels, setLevels] = useState<{ quality: Quality; index: number; bitrate: number; width: number; height: number }[]>([])
   const [actualQuality, setActualQuality] = useState<Quality | undefined>()
+  const [playedLevel, setPlayedLevel] = useState<{ width: number; height: number; bitrate: number }>()
+  const [videoSize, setVideoSize] = useState<{ width: number; height: number }>()
   const hasAlternative = (lines?.list.length ?? 0) > 1
   const bridgingActiveLine = Boolean(bridgeActive.current && sourceHealthy.current && activeSource.current && started.current && video.current)
   const upcoming = nextEpisode(item, episode)
@@ -462,6 +464,8 @@ function PlayerMedia({
   const end = endPosition(currentMedia ?? {}, time.duration, state.settings)
   const upNext = !casting && time.duration > 0 ? upNextSeconds(time.position, end, { hasNext, autoNext: state.settings.autoNext, cancelled }) : null
   const choices = levels.length > 1 ? QUALITIES.filter(q => levels.some(level => level.quality === q)) : currentMedia?.qualities ?? []
+  const shownQuality = actualQuality ?? currentMedia?.quality ?? (videoSize ? resolutionQuality(videoSize.width, videoSize.height) : undefined)
+  const qualityInfo = qualityInfoText({ quality: shownQuality, width: playedLevel?.width ?? videoSize?.width, height: playedLevel?.height ?? videoSize?.height, bitrate: playedLevel?.bitrate })
   const level = muted ? 0 : volume
 
   const wake = () => {
@@ -641,7 +645,12 @@ function PlayerMedia({
     sessionPreferences.quality = value
     const target = qualityLevelIndex(levels, value)
     setRequest(request => ({ revision: request.revision, retry: false, from: request.from }))
-    if (hls.current && target !== undefined && levels.length > 1) { hls.current.currentLevel = target; hls.current.autoLevelCapping = target; setActualQuality(value); setQuality(value); return }
+    if (hls.current && target !== undefined && levels.length > 1) {
+      const next = levels.find(level => level.index === target)
+      hls.current.currentLevel = target; hls.current.autoLevelCapping = target; setActualQuality(value); setQuality(value)
+      if (next) setPlayedLevel({ width: next.width, height: next.height, bitrate: next.bitrate })
+      return
+    }
     keepPosition()
     setQuality(value)
   }
@@ -870,6 +879,7 @@ function PlayerMedia({
       id: item.id,
       episode,
       episodeTitle,
+      episodeIndex: danmuQuery.episodeIndex,
       keyword: danmuQuery.keyword,
       candidateId: danmuQuery.candidateId,
       requestKey: 'player',
@@ -884,7 +894,7 @@ function PlayerMedia({
       active = false
       void window.panda?.danmu?.cancel('player').catch(() => {})
     }
-  }, [danmuEnabled, item.id, episode, episodeTitle, danmuQuery.keyword, danmuQuery.candidateId, danmuQuery.revision])
+  }, [danmuEnabled, item.id, episode, episodeTitle, danmuQuery.keyword, danmuQuery.candidateId, danmuQuery.episodeIndex, danmuQuery.revision])
 
   useEffect(() => () => {
     pendingSwitch.current?.abort()
@@ -983,7 +993,7 @@ function PlayerMedia({
       if (!source.builtIn) setSourceNotice(undefined)
       started.current = false
       sourceHealthy.current = false
-      setWaiting(true); setReady(false); setPaused(!playRequested.current); setLevels([]); setActualQuality(source.quality)
+      setWaiting(true); setReady(false); setPaused(!playRequested.current); setLevels([]); setActualQuality(source.quality); setPlayedLevel(undefined); setVideoSize(undefined)
       v.volume = latest.current.volume; v.muted = latest.current.muted
       v.defaultPlaybackRate = activeSpeed.current; v.playbackRate = activeSpeed.current
       let active = true, failed = false, recovered = false, positioned = false, sourceStarted = false, progressAt = Date.now()
@@ -1081,6 +1091,7 @@ function PlayerMedia({
         void save()
       }
       on('loadedmetadata', () => {
+        if (v.videoWidth > 0 && v.videoHeight > 0) setVideoSize({ width: v.videoWidth, height: v.videoHeight })
         if (!Number.isFinite(v.duration) || v.duration <= 0) return fail()
         v.defaultPlaybackRate = activeSpeed.current; v.playbackRate = activeSpeed.current
         setSpeed(activeSpeed.current)
@@ -1099,6 +1110,7 @@ function PlayerMedia({
           } else if (error.name !== 'AbortError') fail()
         })
       })
+      on('resize', () => { if (v.videoWidth > 0 && v.videoHeight > 0) setVideoSize({ width: v.videoWidth, height: v.videoHeight }) })
       on('durationchange', refresh); on('progress', refresh)
       on('play', () => {
         if (v.paused) return
@@ -1257,14 +1269,14 @@ function PlayerMedia({
         })
         hls.current = instance
         instance.on(Hls.Events.MANIFEST_PARSED, (_event, manifest) => {
-          const actual = manifest.levels.flatMap((level, index) => { const quality = resolutionQuality(level.width, level.height); return quality ? [{ quality, index, bitrate: level.bitrate }] : [] })
+          const actual = manifest.levels.flatMap((level, index) => { const quality = resolutionQuality(level.width, level.height); return quality ? [{ quality, index, bitrate: level.bitrate, width: level.width, height: level.height }] : [] })
           setLevels(actual)
           const preferred = qualityLevelIndex(actual, sessionPreferences.quality ?? quality)
           if (preferred !== undefined) { instance.currentLevel = preferred; instance.autoLevelCapping = preferred }
         })
         instance.on(Hls.Events.LEVEL_SWITCHED, (_event, event) => {
           const level = instance.levels[event.level]
-          if (level) setActualQuality(resolutionQuality(level.width, level.height))
+          if (level) { setActualQuality(resolutionQuality(level.width, level.height)); setPlayedLevel({ width: level.width, height: level.height, bitrate: level.bitrate }) }
         })
         instance.on(Hls.Events.ERROR, (_event, error) => {
           if (!error.fatal || !active) return
@@ -1500,12 +1512,24 @@ function PlayerMedia({
     {danmuData && danmuData.candidates.length > 0 && <div className="danmu-pop__row danmu-pop__row--col">
       <span className="danmu-pop__label">{extra.danmuSource}</span>
       <div className="danmu-pop__sources">{danmuData.candidates.slice(0, 6).map(cand => (
-        <button key={cand.id} type="button" className="chip" aria-pressed={danmuData.candidateId === cand.id} onClick={() => setDanmuQuery(q => ({ ...q, candidateId: cand.id, revision: q.revision + 1 }))}>
+        <button key={cand.id} type="button" className="chip" aria-pressed={danmuData.candidateId === cand.id} onClick={() => setDanmuQuery(q => ({ ...q, candidateId: cand.id, episodeIndex: undefined, revision: q.revision + 1 }))}>
           <span title={cand.title}>{cand.platformLabel} · {cand.title}{cand.year ? ` (${cand.year})` : ''}</span>
         </button>
       ))}</div>
     </div>}
-    <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); const kw = danmuKeyword.trim(); if (kw) setDanmuQuery(q => ({ keyword: kw, candidateId: undefined, revision: q.revision + 1 })) }}>
+    {danmuData?.episodeOptions && danmuData.episodeOptions.length > 1 && <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuEpisode}</span>
+      <select className="danmu-pop__input" aria-label={extra.danmuEpisode}
+        value={danmuQuery.episodeIndex ?? danmuData.selectedEpisodeIndex ?? ''}
+        onChange={e => {
+          const episodeIndex = e.target.value === '' ? undefined : Number(e.target.value)
+          setDanmuQuery(q => ({ ...q, candidateId: danmuData.candidateId ?? q.candidateId, episodeIndex, revision: q.revision + 1 }))
+        }}>
+        <option value="">{extra.danmuEpisodeAuto}</option>
+        {danmuData.episodeOptions.map(option => <option key={option.index} value={option.index}>{option.title || (option.number === null ? `#${option.index + 1}` : `第 ${option.number} 集`)}</option>)}
+      </select>
+    </div>}
+    <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); const kw = danmuKeyword.trim(); if (kw) setDanmuQuery(q => ({ keyword: kw, candidateId: undefined, episodeIndex: undefined, revision: q.revision + 1 })) }}>
       <input className="danmu-pop__input" type="text" value={danmuKeyword} maxLength={SEARCH_QUERY_MAX} placeholder={extra.danmuSearchPlaceholder} aria-label={extra.danmuSearchPlaceholder} onChange={e => setDanmuKeyword(e.target.value)} />
       <button type="submit" className="btn btn--sm btn--primary">{extra.danmuRematch}</button>
     </form>
@@ -1547,7 +1571,7 @@ function PlayerMedia({
     </div>}
     <header className="player__top" inert={hideControls} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut={mobileFullscreen ? undefined : 'Esc'} onClick={leave} />
-      <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
+      <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}{qualityInfo && <span className="player__quality-info" title={qualityInfo}>{qualityInfo}</span>}</div>
       {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
         onConnecting={value => { dlnaConnecting.current = value }} onStart={startCast} onPosition={value => {
           dlnaPosition.current = value

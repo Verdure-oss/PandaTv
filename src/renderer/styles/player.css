@@ -378,6 +378,16 @@
     color: var(--c-text-2);
   }
 
+  .player__quality-info {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--fs-12);
+    line-height: var(--lh-snug);
+    color: var(--c-text-3);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .player__cast {
     flex: none;
     margin-inline-start: auto;

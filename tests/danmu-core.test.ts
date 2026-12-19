@@ -25,7 +25,7 @@ import { buildIqiyiSegmentUrl, getIqiyiEpisodes, parseIqiyiSegmentBuffer, search
 import { parseMangoItems } from '../src/main/danmu/sources/mango'
 import { extractTencentVid, fetchTencentComments, parseTencentBarrageList } from '../src/main/danmu/sources/tencent'
 import { extractYoukuVideoId, parseYoukuDanmuList } from '../src/main/danmu/sources/youku'
-import type { DanmuCandidate, RawDanmuComment } from '../src/main/danmu/types'
+import { MAX_COMMENTS_PER_EPISODE, type DanmuCandidate, type RawDanmuComment } from '../src/main/danmu/types'
 
 function encodeVarint(value: number): number[] {
   const bytes: number[] = []
@@ -219,6 +219,14 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
     expect(capped.comments.at(-1)![0]).toBeGreaterThan(2900)
   })
 
+  it('uses a 10000-comment per-episode default cap', () => {
+    expect(MAX_COMMENTS_PER_EPISODE).toBe(10000)
+    const huge: RawDanmuComment[] = Array.from({ length: 10001 }, (_, i) => ({
+      time: i * 0.01, mode: 1, color: 0xffffff, text: `弹幕-${i}`,
+    }))
+    expect(normalizeAndThinDanmu(huge).comments).toHaveLength(10000)
+  })
+
   it('matches titles, seasons, and episodes accurately', () => {
     expect(convertChineseNumber('十二')).toBe(12)
     expect(getExplicitSeasonNumber('庆余年 第二季')).toBe(2)
@@ -235,6 +243,39 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
       { number: 5, title: '第5集', url: 'https://v.qq.com/5' },
     ], 5)
     expect(ep?.url).toBe('https://v.qq.com/5')
+  })
+
+  it('pins a manually selected episode without changing automatic matching', async () => {
+    const episodes = [
+      { number: 1, title: '第1期', url: 'ep-1' },
+      { number: 2, title: '第2期上', url: 'ep-2' },
+      { number: 2, title: '第2期下', url: 'ep-3' },
+    ]
+    const comments = vi.fn(async (url: string) => [{ time: 1, mode: 1 as const, color: 0xffffff, text: url }])
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async title => [{ id: 'tencent:episode-choice', platform: 'tencent', platformLabel: '腾讯视频', title, mediaId: 'episode-choice' }],
+        episodes: async () => episodes,
+        comments,
+      },
+      iqiyi: { platform: 'iqiyi', search: async () => [], episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    try {
+      const request = { title: '喜人奇妙夜', type: 'variety' as const, episode: 2, episodeTitle: '第二期上' }
+      const automatic = await service.fetch(request)
+      expect(automatic.selectedEpisodeIndex).toBe(1)
+      expect(automatic.comments[0]?.[3]).toBe('ep-2')
+      expect(automatic.episodeOptions?.map(option => option.title)).toEqual(['第1期', '第2期上', '第2期下'])
+
+      const manual = await service.fetch({ ...request, episodeIndex: 2 })
+      expect(manual.selectedEpisodeIndex).toBe(2)
+      expect(manual.comments[0]?.[3]).toBe('ep-3')
+      expect(comments).toHaveBeenCalledTimes(2)
+    } finally { service.clear() }
   })
 
   it('discards cancelled and superseded desktop requests while they are waiting for metadata', async () => {

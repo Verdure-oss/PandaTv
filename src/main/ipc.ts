@@ -331,6 +331,9 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       const workId = id(input.id)
       const episode = number(input.episode)
       const episodeTitle = input.episodeTitle === undefined ? undefined : string(input.episodeTitle, 120)
+      const episodeIndex = input.episodeIndex === undefined ? undefined
+        : typeof input.episodeIndex === 'number' && Number.isInteger(input.episodeIndex) && input.episodeIndex >= 0 && input.episodeIndex <= 10000
+          ? input.episodeIndex : invalid()
       const keyword = input.keyword === undefined ? undefined : string(input.keyword)
       const platform = input.platform === undefined ? undefined
         : typeof input.platform === 'string' && danmuPlatforms.includes(input.platform as DanmuPlatform)
@@ -359,6 +362,7 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
         type: item.type,
         episode,
         episodeTitle,
+        episodeIndex,
         keyword,
         platform,
         candidateId,

@@ -191,6 +191,8 @@ export const extra = {
   danmuBlockedCount: '已过滤 {n} 条',
   danmuBlockLimit: '最多添加 {n} 个屏蔽词',
   danmuSource: '弹幕源',
+  danmuEpisode: '弹幕分集',
+  danmuEpisodeAuto: '自动匹配',
   danmuSearchPlaceholder: '输入片名重新匹配',
   danmuRematch: '匹配',
   danmuDefaultEnabled: '默认开启弹幕',

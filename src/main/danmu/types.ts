@@ -35,6 +35,12 @@ export interface DanmuEpisodeLink {
   url: string
 }
 
+export interface DanmuEpisodeOption {
+  index: number
+  number: number | null
+  title: string
+}
+
 export interface DanmuFetchRequest {
   workId?: string
   title: string
@@ -44,6 +50,7 @@ export interface DanmuFetchRequest {
   type?: MediaType
   episode: number
   episodeTitle?: string
+  episodeIndex?: number
   keyword?: string
   platform?: DanmuPlatform
   candidateId?: string
@@ -67,6 +74,8 @@ export interface DanmuFetchResult {
   matchedTitle?: string
   candidateId?: string
   candidates: DanmuCandidateSummary[]
+  episodeOptions?: DanmuEpisodeOption[]
+  selectedEpisodeIndex?: number
   totalRaw: number
 }
 
@@ -78,6 +87,6 @@ export const PLATFORM_LABELS: Record<DanmuPlatform, string> = {
   bilibili: '哔哩哔哩',
 }
 
-export const MAX_COMMENTS_PER_EPISODE = 6000
+export const MAX_COMMENTS_PER_EPISODE = 10000
 export const MAX_SEGMENTS_PER_EPISODE = 180
 export const MAX_COMMENT_TEXT_LENGTH = 80
