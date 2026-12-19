@@ -1402,6 +1402,13 @@ export class MobilePlaybackService {
 
   async flush(): Promise<void> { await this.stateFlight?.then(state => state.flush()) }
 
+  releaseMemory(): void {
+    this.clearCatalogues()
+    this.selectedSource.clear()
+    this.selectedLines.clear()
+    this.spiders?.releaseMemory?.()
+  }
+
   async close(): Promise<void> {
     this.closed = true
     await this.stateFlight?.then(state => state.close())

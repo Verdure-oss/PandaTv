@@ -94,4 +94,5 @@ export class CombinedSpiders implements LocalSpiders {
   sniff(url: URL, headers: Record<string, string>, signal?: AbortSignal) { return (this.pageSniffer ?? this.native.sniff.bind(this.native))(url, headers, signal) }
   parse(source: CustomSource, id: string, flag: string, parserIndex: number, signal?: AbortSignal) { return this.native.parse(source, id, flag, parserIndex, signal) }
   dispose() { this.js.dispose?.() }
+  releaseMemory() { this.js.releaseMemory?.() }
 }

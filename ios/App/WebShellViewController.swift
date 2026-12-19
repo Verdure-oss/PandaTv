@@ -6,6 +6,8 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private var proxyServer: LocalProxyServer?
   private var bootErrorLabel: UILabel?
   private var isFullscreen = false
+  private var processRecoveryAttempts = 0
+  private var lastProcessRecoveryAt: TimeInterval = 0
   private let configureWebView: (WKWebViewConfiguration) -> Void
 
   init(configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }) {
@@ -42,6 +44,11 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     super.viewDidLoad()
     view.backgroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
     startServerAndLoadWebView()
+  }
+
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    webView?.evaluateJavaScript("window.dispatchEvent(new Event('panda:memory-warning'))", completionHandler: nil)
   }
 
   private func startServerAndLoadWebView() {
@@ -171,6 +178,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
   private func showBootError(_ message: String) {
     if let existing = bootErrorLabel {
+      existing.isHidden = false
       existing.text = "Panda 启动失败：\(message)"
       view.bringSubviewToFront(existing)
       return
@@ -190,6 +198,26 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
       label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
     ])
+  }
+
+  private func recoverFromWebContentTermination(_ webView: WKWebView) {
+    let now = ProcessInfo.processInfo.systemUptime
+    let isThrottled = lastProcessRecoveryAt > 0 && now - lastProcessRecoveryAt < 10
+    if processRecoveryAttempts >= 2 || isThrottled {
+      showBootError("页面进程已停止，请重新打开应用。")
+      return
+    }
+    processRecoveryAttempts += 1
+    lastProcessRecoveryAt = now
+    bootErrorLabel?.isHidden = true
+    NSLog("Panda WebContent process terminated, reload attempt %d", processRecoveryAttempts)
+    if webView.url != nil {
+      webView.reload()
+    } else if let origin = proxyServer?.origin, let url = URL(string: "\(origin)/index.html") {
+      webView.load(URLRequest(url: url))
+    } else {
+      showBootError("页面进程已停止，请重新打开应用。")
+    }
   }
 
   // MARK: - WKNavigationDelegate
@@ -215,8 +243,14 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
   }
 
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    processRecoveryAttempts = 0
+    lastProcessRecoveryAt = 0
+    bootErrorLabel?.isHidden = true
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    showBootError("页面进程已停止，请重新打开应用。")
+    recoverFromWebContentTermination(webView)
   }
 
   func webView(

@@ -10,6 +10,7 @@ import type { MobilePlaybackService } from './playback'
 import { createMobileUpdater } from './updates'
 import { mobileUserStore } from './user-store'
 import { playbackMetrics } from '../shared/playback-metrics'
+import { pageMemory } from '../renderer/page-memory'
 
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
@@ -41,6 +42,11 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
   const danmuStarts = new Map<string, AbortController>()
   const updater = createMobileUpdater()
+  window.addEventListener('panda:memory-warning', () => {
+    pageMemory.clear()
+    douban.releaseMemory()
+    void playbackFlight?.then(playback => playback.releaseMemory()).catch(() => undefined)
+  })
 
   const windowListeners = new Set<(state: WindowState) => void>()
   const noticeListeners = new Set<(notice: AppNotice) => void>()

@@ -16,6 +16,45 @@ final class PandaWebStartupTests: XCTestCase {
   }
 
   @MainActor
+  func testWebContentProcessTerminationReloadsAndMemoryWarningReachesThePage() async throws {
+    let controller = WebShellViewController()
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    let previous = scene?.windows.first(where: { $0.isKeyWindow })
+    let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+    controller.loadViewIfNeeded()
+    let webView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
+    let deadline = Date().addingTimeInterval(45)
+    var ready = false
+    while Date() < deadline {
+      ready = (try? await webView.evaluateJavaScript("document.querySelector('.app') !== null")) as? Bool ?? false
+      if ready { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTAssertTrue(ready)
+
+    _ = try await webView.evaluateJavaScript("window.__pandaTerminationMarker = 1")
+    controller.webViewWebContentProcessDidTerminate(webView)
+    let reloadDeadline = Date().addingTimeInterval(15)
+    var reloaded = false
+    while Date() < reloadDeadline {
+      reloaded = (try? await webView.evaluateJavaScript("window.__pandaTerminationMarker === undefined")) as? Bool ?? false
+      if reloaded { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTAssertTrue(reloaded, "WebContent termination should reload the page")
+
+    _ = try await webView.evaluateJavaScript("""
+      window.__pandaMemoryWarning = false;
+      window.addEventListener('panda:memory-warning', () => { window.__pandaMemoryWarning = true })
+      """)
+    controller.didReceiveMemoryWarning()
+    XCTAssertEqual((try? await webView.evaluateJavaScript("window.__pandaMemoryWarning === true")) as? Bool, true)
+  }
+
+  @MainActor
   private func verifyStartup(profile: String, script: String?) async throws {
     let controller = WebShellViewController { configuration in
       if let script { configuration.userContentController.addUserScript(WKUserScript(source: script,

@@ -2,7 +2,11 @@ import type { MediaItem, Page } from '../contract/types'
 import type { LibraryFailure } from '../shared/api'
 
 export type LibraryMemory = { items: MediaItem[]; failures: LibraryFailure[]; nextId?: string }
-type Memory = { top: number; href?: string; pages?: Page<MediaItem>[]; library?: LibraryMemory; rebuild?: boolean }
+type Memory = { top: number; href?: string; pages?: Page<MediaItem>[]; library?: LibraryMemory; rebuild?: boolean; bytes?: number }
+
+const MAX_PAGE_MEMORY_BYTES = 8 * 1024 * 1024
+const encoder = new TextEncoder()
+const pageBytes = (value: unknown) => encoder.encode(JSON.stringify(value) ?? '').byteLength
 
 export function pageMemoryKey(path: string, query = new URLSearchParams()) {
   const sorted = new URLSearchParams(query)
@@ -40,23 +44,26 @@ class PageMemory {
     // An empty answer must be read again on return, including after a filter request retry.
     if (!size && !pages[pages.length - 1]?.next) { this.entries.delete(key); return }
     const value = this.entry(key)
-    if (size > 600) { value.pages = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
-    else { value.pages = pages; value.rebuild = false }
+    if (size > 600) { value.pages = undefined; value.top = 0; value.href = undefined; value.rebuild = true; value.bytes = 0 }
+    else { value.pages = pages; value.rebuild = false; value.bytes = pageBytes(pages) }
     this.trim()
   }
   saveLibrary(key: string, library: LibraryMemory) {
     const value = this.entry(key)
-    if (library.items.length + library.failures.length > 600) { value.library = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
-    else { value.library = library; value.rebuild = false }
+    if (library.items.length + library.failures.length > 600) { value.library = undefined; value.top = 0; value.href = undefined; value.rebuild = true; value.bytes = 0 }
+    else { value.library = library; value.rebuild = false; value.bytes = pageBytes(library) }
     this.trim()
   }
   reset(key: string) { this.entries.delete(key) }
+  clear() { this.entries.clear() }
   private trim() {
     let cards = [...this.entries.values()].reduce((sum, value) => sum + (value.pages?.reduce((n, page) => n + page.items.length, 0) ?? 0) + (value.library?.items.length ?? 0), 0)
-    while (this.entries.size > 12 || cards > 2400) {
+    let bytes = [...this.entries.values()].reduce((sum, value) => sum + (value.bytes ?? 0), 0)
+    while (this.entries.size > 12 || cards > 2400 || bytes > MAX_PAGE_MEMORY_BYTES) {
       const oldest = this.entries.keys().next().value!
       cards -= this.entries.get(oldest)?.pages?.reduce((n, page) => n + page.items.length, 0) ?? 0
       cards -= this.entries.get(oldest)?.library?.items.length ?? 0
+      bytes -= this.entries.get(oldest)?.bytes ?? 0
       this.entries.delete(oldest)
     }
   }

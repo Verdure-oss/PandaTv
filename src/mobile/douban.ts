@@ -75,6 +75,12 @@ export class MobileDoubanService {
     this.ready = this.hydrate()
   }
 
+  releaseMemory(): void {
+    this.cache.clear()
+    this.titleIndexFlight = undefined
+    this.homeLists = undefined
+  }
+
   private async hydrate(): Promise<void> {
     try {
       const rawMeta = await storageRead('meta-store')

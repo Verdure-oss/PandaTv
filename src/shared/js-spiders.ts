@@ -11,6 +11,10 @@ import { isBundledJsApi } from './bundled-spiders'
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 const MAX_CONTEXTS = 4
 const CALL_TIMEOUT = 20_000
+export interface JsSpidersOptions {
+  maxContexts?: number
+  memoryLimitBytes?: number
+}
 const scriptUrl = (api: string) => isBundledJsApi(api) ? new URL(api) : routeUrl(api)
 const asModule = (script: string) => /\bexport\s+(?:default|\{|\*|(?:async\s+)?(?:function|class|const|let|var))/.test(script) ? script
   : script + '\nimport { createSpider as __pandaDrpy } from "assets://panda/drpy.js";\n'
@@ -63,11 +67,17 @@ export class JsSpiders implements LocalSpiders {
   private scripts = new Map<string, string>()
   private values = new Map<string, Map<string, string>>()
   private disposed = false
+  private readonly maxContexts: number
+  private readonly memoryLimitBytes: number
 
   constructor(private readonly read: RouteRead,
     private readonly contextFactory: () => Promise<QuickJSContext>,
     private readonly builtins: Readonly<Record<string, string>> = {},
-    private readonly readSync?: SyncRouteRead) {}
+    private readonly readSync?: SyncRouteRead,
+    options: JsSpidersOptions = {}) {
+    this.maxContexts = options.maxContexts ?? MAX_CONTEXTS
+    this.memoryLimitBytes = options.memoryLimitBytes ?? 64 * 1024 * 1024
+  }
 
   async run(source: CustomSource, call: SpiderCall, signal?: AbortSignal): Promise<SpiderResponse> {
     if (this.disposed || source.custom.plugin?.kind !== 'js') throw new Error('该线路未配置 JavaScript 爬虫')
@@ -172,7 +182,7 @@ export class JsSpiders implements LocalSpiders {
     }
     const instance: Instance = { context, queue: Promise.resolve(), running: false, deadline: Date.now() + CALL_TIMEOUT,
       initialized: false, hostJobs: new Set() }
-    context.runtime.setMemoryLimit(64 * 1024 * 1024)
+    context.runtime.setMemoryLimit(this.memoryLimitBytes)
     context.runtime.setMaxStackSize(1024 * 1024)
     context.runtime.setInterruptHandler(() => this.disposed || Boolean(instance.signal?.aborted) || Date.now() > instance.deadline)
     const api = scriptUrl(source.api).href
@@ -280,7 +290,7 @@ export class JsSpiders implements LocalSpiders {
     while (!this.disposed && !signal?.aborted) {
       const existing = this.instances.get(source.key)
       if (existing) { existing.users++; return existing }
-      if (this.instances.size >= MAX_CONTEXTS) {
+      if (this.instances.size >= this.maxContexts) {
         const idle = [...this.instances].find(([, slot]) => slot.users === 0)
         if (idle) {
           this.instances.delete(idle[0])
@@ -308,6 +318,16 @@ export class JsSpiders implements LocalSpiders {
     for (const resolve of this.available) resolve()
     this.available.clear()
     this.instances.clear()
+    this.scripts.clear()
+    this.values.clear()
+  }
+
+  releaseMemory() {
+    for (const [key, slot] of [...this.instances]) {
+      if (slot.users !== 0) continue
+      this.instances.delete(key)
+      void slot.instance.then(async instance => { await instance.queue; await Promise.allSettled(instance.hostJobs); instance.context.dispose() }).catch(() => undefined)
+    }
     this.scripts.clear()
     this.values.clear()
   }

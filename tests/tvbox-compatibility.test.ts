@@ -266,3 +266,17 @@ test('the iOS markup parser follows the response base and identifies media using
   expect(payload).toMatchObject({ url: 'https://page.example.org/media/clip?id=1&quality=hd', type: 'mp4', header: { 'user-agent': 'Panda test' } })
   expect(payload.header.cookie).toBeUndefined()
 })
+
+test('applies the mobile JS context limit and releases idle contexts on memory pressure', async () => {
+  const script = `export default { searchContent(keyword) { return { list: [{ vod_id: keyword, vod_name: keyword }] } } }`
+  const read: RouteRead = async url => ({ url, text: url.pathname.endsWith('.js') ? script : '' })
+  const sources = ['one', 'two'].map(key =>
+    parseRoute(JSON.stringify({ sites: [{ key, type: 3, api: './' + key + '.js' }] }), key, base).sources[0]!)
+  const engine = new JsSpiders(read, asyncContext, {}, undefined, { maxContexts: 1, memoryLimitBytes: 32 * 1024 * 1024 })
+  engines.push(engine)
+  await engine.run(sources[0]!, { action: 'search', keyword: '甲', page: '1' })
+  await engine.run(sources[1]!, { action: 'search', keyword: '乙', page: '1' })
+  expect((engine as unknown as { instances: Map<string, unknown> }).instances.size).toBe(1)
+  engine.releaseMemory()
+  expect((engine as unknown as { instances: Map<string, unknown> }).instances.size).toBe(0)
+})

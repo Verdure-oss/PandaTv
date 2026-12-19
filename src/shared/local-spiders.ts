@@ -48,6 +48,7 @@ export interface LocalSpiders {
   sniff?(url: URL, headers: Record<string, string>, signal?: AbortSignal): Promise<SpiderResponse>
   parse?(source: CustomSource, id: string, flag: string, parserIndex: number, signal?: AbortSignal): Promise<SpiderResponse>
   dispose?(): void
+  releaseMemory?(): void
 }
 
 export type SpiderTransport = RouteRead
