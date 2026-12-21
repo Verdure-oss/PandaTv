@@ -1799,13 +1799,18 @@ final class LocalProxyServer {
     let hasBody = status != 204 && !headOnly && !body.isEmpty
 
     if hasBody {
-      connection.send(content: headerPacket, isComplete: false, completion: .idempotent)
-      connection.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+      connection.send(content: headerPacket, contentContext: .defaultMessage, isComplete: true, completion: .contentProcessed { error in
         if error != nil {
           connection.cancel()
           return
         }
-        Self.closeGracefully(connection, on: closeQueue)
+        connection.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { bodyError in
+          if bodyError != nil {
+            connection.cancel()
+            return
+          }
+          Self.closeGracefully(connection, on: closeQueue)
+        })
       })
     } else {
       connection.send(content: headerPacket, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in

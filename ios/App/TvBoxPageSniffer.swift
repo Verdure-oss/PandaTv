@@ -90,7 +90,6 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     view.navigationDelegate = TeardownProxyAuthDelegate.shared
     view.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .defaultClient)
     view.configuration.userContentController.removeAllUserScripts()
-    view.loadHTMLString("", baseURL: nil)
     continuation.resume(returning: result)
   }
 
