@@ -7,6 +7,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private var bootErrorLabel: UILabel?
   private var bootRetryButton: UIButton?
   private var isFullscreen = false
+  private var hasFinishedNavigation = false
   private var recoveryTimestamps: [TimeInterval] = []
   private let configureWebView: (WKWebViewConfiguration) -> Void
 
@@ -155,9 +156,10 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   private func loadCurrentOrigin(in webView: WKWebView, server: LocalProxyServer) {
+    hasFinishedNavigation = false
     let fragment = webView.url?.fragment.map { "#\($0)" } ?? ""
     if let url = URL(string: "\(server.origin)/index.html\(fragment)") {
-      webView.load(URLRequest(url: url))
+      webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
     }
   }
 
@@ -302,12 +304,13 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       }
       do {
         let originChanged = try server.ensureRunning()
-        if originChanged {
-          self.installBootstrapScript(on: webView.configuration.userContentController, server: server)
+        webView.stopLoading()
+        if originChanged || !self.hasFinishedNavigation || webView.url == nil {
+          if originChanged {
+            self.installBootstrapScript(on: webView.configuration.userContentController, server: server)
+          }
           self.loadCurrentOrigin(in: webView, server: server)
-        } else if webView.url != nil {
-          webView.reload()
-        } else {
+        } else if webView.reloadFromOrigin() == nil {
           self.loadCurrentOrigin(in: webView, server: server)
         }
       } catch {
@@ -346,6 +349,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    hasFinishedNavigation = true
     hideBootError()
   }
 
