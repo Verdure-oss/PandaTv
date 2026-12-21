@@ -51,7 +51,8 @@ final class PandaWebStartupTests: XCTestCase {
       window.addEventListener('panda:memory-warning', () => { window.__pandaMemoryWarning = true })
       """)
     controller.didReceiveMemoryWarning()
-    XCTAssertEqual((try? await webView.evaluateJavaScript("window.__pandaMemoryWarning === true")) as? Bool, true)
+    let receivedMemoryWarning = (try? await webView.evaluateJavaScript("window.__pandaMemoryWarning === true")) as? Bool
+    XCTAssertEqual(receivedMemoryWarning, true)
   }
 
   @MainActor
