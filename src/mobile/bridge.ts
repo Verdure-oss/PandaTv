@@ -46,6 +46,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     pageMemory.clear()
     douban.releaseMemory()
     void playbackFlight?.then(playback => playback.releaseMemory()).catch(() => undefined)
+    void danmu?.then(service => service.releaseMemory()).catch(() => undefined)
   })
 
   const windowListeners = new Set<(state: WindowState) => void>()

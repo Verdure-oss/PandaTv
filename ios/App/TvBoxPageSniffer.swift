@@ -89,6 +89,8 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     // Keep a teardown delegate so late 407 proxy challenges from aborting loads never surface a system prompt.
     view.navigationDelegate = TeardownProxyAuthDelegate.shared
     view.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .defaultClient)
+    view.configuration.userContentController.removeAllUserScripts()
+    view.loadHTMLString("", baseURL: nil)
     continuation.resume(returning: result)
   }
 

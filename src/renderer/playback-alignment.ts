@@ -38,8 +38,8 @@ export function videoFrameSample(video: HTMLVideoElement, unavailable?: (reason:
     unavailable?.(video.seeking ? 'seeking' : 'media-not-ready')
     return { valid: false, hash: '' }
   }
+  const canvas = document.createElement('canvas')
   try {
-    const canvas = document.createElement('canvas')
     canvas.width = 9
     canvas.height = 8
     const context = canvas.getContext('2d', { willReadFrequently: true })
@@ -52,6 +52,9 @@ export function videoFrameSample(video: HTMLVideoElement, unavailable?: (reason:
   } catch (error) {
     unavailable?.(error instanceof DOMException && error.name === 'SecurityError' ? 'canvas-security' : 'canvas-unavailable')
     return { valid: false, hash: '' }
+  } finally {
+    canvas.width = 0
+    canvas.height = 0
   }
 }
 
@@ -146,8 +149,9 @@ export async function scorePlaybackOffsets(
       video.src = playback.url
     }
     if (video.readyState < HTMLMediaElement.HAVE_METADATA) await waitForMedia(video, 'loadedmetadata', signal)
-    video.style.width = video.videoWidth + 'px'
-    video.style.height = video.videoHeight + 'px'
+    const sampleScale = Math.min(1, 160 / Math.max(1, video.videoWidth), 90 / Math.max(1, video.videoHeight))
+    video.style.width = Math.max(16, Math.round(video.videoWidth * sampleScale)) + 'px'
+    video.style.height = Math.max(9, Math.round(video.videoHeight * sampleScale)) + 'px'
     const initialTarget = offsets.map(offset => position + offset).find(target => target >= 0 && target < video.duration)
     if (initialTarget !== undefined && Math.abs(video.currentTime - initialTarget) > 0.001) {
       // Decode the target while paused. Starting playback here advances the clock,

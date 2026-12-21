@@ -50,6 +50,7 @@ export function mobileSpiders() {
       if (disposed || signal?.aborted) throw new Error('TVBox 请求已取消')
       return engine.run(source, call, signal)
     },
+    releaseMemory: () => { js?.releaseMemory?.() },
     dispose: () => { disposed = true; js?.dispose?.() },
   }
   const native = new RemoteSpiders(async () => {

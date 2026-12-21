@@ -378,6 +378,21 @@ function PlayerMedia({
     danmuPending.current = {}
     if (Object.keys(patch).length) void dispatch({ type: 'settings', patch }).catch(() => {})
   }, [dispatch])
+  const danmuEnabled = danmuLocal.enabled
+  const danmuOpacity = danmuLocal.opacity
+  const danmuFontSize = danmuLocal.fontSize
+  const danmuArea = danmuLocal.area
+  const danmuSpeed = danmuLocal.speed
+  const danmuColorMode = danmuLocal.colorMode
+  const danmuBlockWords = danmuLocal.blockWords
+  const mini = Boolean(embedded && !fullscreenView)
+  const platform = window.panda?.app.platform ?? 'win32'
+  const mobile = isMobilePlatform(platform)
+  const mobileWatch = embedded && mobile
+  const mobileFullscreen = Boolean(mobileWatch && fullscreenView)
+  const activeFullscreenGestures = mobileFullscreen && fullscreen
+  const appleMobile = isAppleMobile(platform)
+  const hideControls = idle && !error && !busy && !casting
   useEffect(() => {
     const v = video.current
     if (!v) return
@@ -392,8 +407,19 @@ function PlayerMedia({
       if (currentTimeLabel.current) currentTimeLabel.current.textContent = clock(v.currentTime || 0)
       lastSecond = Math.floor(v.currentTime || 0)
     }
+    const stop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+    }
+    if (hideControls) {
+      stop()
+      return
+    }
     const paint = () => {
       raf = 0
+      if (document.hidden) return
       if (!v.paused && !v.ended && !v.seeking && latest.current.dragPosition === null) {
         const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
         if (duration > 0) {
@@ -410,24 +436,27 @@ function PlayerMedia({
       raf = requestAnimationFrame(paint)
     }
     const start = () => {
-      if (!raf) {
+      if (!raf && !document.hidden) {
         lastSecond = -1
         raf = requestAnimationFrame(paint)
       }
     }
-    const stop = () => {
-      if (raf) {
-        cancelAnimationFrame(raf)
-        raf = 0
-      }
-    }
     const onPause = () => { stop(); sync() }
     const onSeeked = () => sync()
+    const onVisibility = () => {
+      if (document.hidden) stop()
+      else {
+        sync()
+        if (!v.paused && !v.ended) start()
+      }
+    }
+    sync()
     v.addEventListener('play', start)
     v.addEventListener('playing', start)
     v.addEventListener('pause', onPause)
     v.addEventListener('ended', onPause)
     v.addEventListener('seeked', onSeeked)
+    document.addEventListener('visibilitychange', onVisibility)
     if (!v.paused && !v.ended) start()
     return () => {
       stop()
@@ -436,23 +465,9 @@ function PlayerMedia({
       v.removeEventListener('pause', onPause)
       v.removeEventListener('ended', onPause)
       v.removeEventListener('seeked', onSeeked)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
-  const danmuEnabled = danmuLocal.enabled
-  const danmuOpacity = danmuLocal.opacity
-  const danmuFontSize = danmuLocal.fontSize
-  const danmuArea = danmuLocal.area
-  const danmuSpeed = danmuLocal.speed
-  const danmuColorMode = danmuLocal.colorMode
-  const danmuBlockWords = danmuLocal.blockWords
-  const mini = Boolean(embedded && !fullscreenView)
-  const platform = window.panda?.app.platform ?? 'win32'
-  const mobile = isMobilePlatform(platform)
-  const mobileWatch = embedded && mobile
-  const mobileFullscreen = Boolean(mobileWatch && fullscreenView)
-  const activeFullscreenGestures = mobileFullscreen && fullscreen
-  const appleMobile = isAppleMobile(platform)
-  const hideControls = idle && !error && !busy && !casting
+  }, [hideControls])
   const danmuOptions = useMemo(() => ({
     opacity: danmuOpacity,
     fontSize: danmuFontSize,
@@ -1370,15 +1385,21 @@ function PlayerMedia({
         void save(v)
         if (handoffPending.current && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && handoff.current) {
           clearTimeout(handoffTimer.current)
+          const canvas = document.createElement('canvas')
           try {
-            const canvas = document.createElement('canvas')
-            const scale = Math.min(1, 1280 / v.videoWidth, 720 / v.videoHeight)
+            const maxW = mobile ? 640 : 1280
+            const maxH = mobile ? 360 : 720
+            const scale = Math.min(1, maxW / v.videoWidth, maxH / v.videoHeight)
             canvas.width = Math.max(1, Math.floor(v.videoWidth * scale))
             canvas.height = Math.max(1, Math.floor(v.videoHeight * scale))
             canvas.getContext('2d')?.drawImage(v, 0, 0, canvas.width, canvas.height)
             handoff.current.src = canvas.toDataURL('image/jpeg', 0.78)
             handoff.current.setAttribute('data-visible', '')
           } catch { /* Some streams forbid snapshots; a failed capture does not interrupt playback. */ }
+          finally {
+            canvas.width = 0
+            canvas.height = 0
+          }
         }
         listeners.forEach(([name, listener]) => v.removeEventListener(name, listener))
         hls.current?.destroy(); hls.current = null

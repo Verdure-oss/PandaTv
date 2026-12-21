@@ -2573,6 +2573,12 @@
       pointer-events: none;
     }
 
+    /* Avoid large scaled GPU blur textures behind active video decoders on iPadOS/iOS WebKit. */
+    .app[data-mobile][data-platform='ipados'] .mobile-watch__ambient,
+    .app[data-mobile][data-platform='ios'] .mobile-watch__ambient {
+      display: none;
+    }
+
     .app[data-mobile][data-form-factor='tablet'] .mobile-watch__ambient[data-loaded] {
       opacity: 0.32;
     }

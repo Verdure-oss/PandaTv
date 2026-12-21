@@ -366,6 +366,55 @@ final class PandaShellTests: XCTestCase {
     XCTAssertEqual(decompressed, original)
   }
 
+  func testEnsureRunningRecoversAfterStopAndReleaseMemoryTrimsOldPlaylists() throws {
+    var playlistIDs: [String] = []
+    for index in 0..<6 {
+      var postReq = URLRequest(url: try XCTUnwrap(URL(string: "\(server.origin)/__panda/playlist")))
+      postReq.httpMethod = "POST"
+      postReq.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+      postReq.httpBody = Data("#EXTM3U\n#EXTINF:4.0,\nhttp://127.0.0.1/\(index).ts\n".utf8)
+      let (data, resp) = try syncRequest(postReq)
+      XCTAssertEqual(resp.statusCode, 200)
+      let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+      playlistIDs.append(try XCTUnwrap(json["id"]))
+    }
+
+    server.releaseMemory()
+    let evictedURL = try XCTUnwrap(URL(string: "\(server.origin)/__panda/playlist/\(testKey)/\(playlistIDs[0]).m3u8"))
+    XCTAssertEqual(try syncRequest(URLRequest(url: evictedURL)).1.statusCode, 404)
+    let retainedURL = try XCTUnwrap(URL(string: "\(server.origin)/__panda/playlist/\(testKey)/\(playlistIDs[5]).m3u8"))
+    XCTAssertEqual(try syncRequest(URLRequest(url: retainedURL)).1.statusCode, 200)
+
+    server.stop()
+    XCTAssertEqual(server.port, 0)
+    _ = try server.ensureRunning()
+    XCTAssertNotEqual(server.port, 0)
+    let recoveredURL = try XCTUnwrap(URL(string: "\(server.origin)/__panda/config.json"))
+    XCTAssertEqual(try syncRequest(URLRequest(url: recoveredURL)).1.statusCode, 200)
+  }
+
+  func testConcurrentRequestsCompleteCleanly() throws {
+    let count = 16
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var statuses: [Int] = []
+    let url = try XCTUnwrap(URL(string: "\(server.origin)/index.html"))
+    for _ in 0..<count {
+      group.enter()
+      session.dataTask(with: URLRequest(url: url)) { _, response, _ in
+        if let http = response as? HTTPURLResponse {
+          lock.lock()
+          statuses.append(http.statusCode)
+          lock.unlock()
+        }
+        group.leave()
+      }.resume()
+    }
+    XCTAssertEqual(group.wait(timeout: .now() + 15), .success)
+    XCTAssertEqual(statuses.count, count)
+    XCTAssertTrue(statuses.allSatisfy { $0 == 200 })
+  }
+
   private func compressBrotli(_ input: Data) throws -> Data {
     let dstCapacity = max(4096, input.count * 2)
     let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: dstCapacity)

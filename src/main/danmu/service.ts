@@ -146,6 +146,10 @@ export class DanmuService {
   clear(): void {
     for (const controller of this.inflight.values()) controller.abort()
     this.inflight.clear()
+    this.releaseMemory()
+  }
+
+  releaseMemory(): void {
     this.episodeCache.clear()
     this.searchCache.clear()
     this.episodeListCache.clear()

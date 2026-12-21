@@ -23,7 +23,7 @@ private final class AirPlayRelay {
     self.listener = listener
   }
 
-  func accept(_ connection: NWConnection) -> Bool {
+  func accept(_ connection: NWConnection, onClose: @escaping () -> Void) -> Bool {
     lock.lock()
     defer { lock.unlock() }
     guard !closed, connections.count < 16 else { return false }
@@ -33,6 +33,7 @@ private final class AirPlayRelay {
       switch state {
       case .cancelled, .failed:
         self?.release(key)
+        onClose()
       default:
         break
       }
@@ -74,6 +75,282 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate 
   }
 }
 
+private final class DirectStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private let onResponse: (HTTPURLResponse) -> Bool
+  private let onData: (Data) -> Void
+  private let onComplete: (Error?) -> Void
+  private var completed = false
+
+  init(
+    onResponse: @escaping (HTTPURLResponse) -> Bool,
+    onData: @escaping (Data) -> Void,
+    onComplete: @escaping (Error?) -> Void
+  ) {
+    self.onResponse = onResponse
+    self.onData = onData
+    self.onComplete = onComplete
+  }
+
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    guard let http = response as? HTTPURLResponse else {
+      completionHandler(.cancel)
+      return
+    }
+    completionHandler(onResponse(http) ? .allow : .cancel)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard !data.isEmpty else { return }
+    onData(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard !completed else { return }
+    completed = true
+    onComplete(error)
+  }
+}
+
+private final class SegmentStreamSession {
+  private let highWaterBytes = 256 * 1024
+  private let lowWaterBytes = 128 * 1024
+  private let lock = NSLock()
+  private let request: URLRequest
+  private let publicOnly: Bool
+  private let mediaType: String?
+  private let isHead: Bool
+  private let connection: NWConnection
+  private let connQueue: DispatchQueue
+  private weak var server: LocalProxyServer?
+
+  private var started = false
+  private var closed = false
+  private var upstreamDone = false
+  private var rangeSatisfied = false
+  private var skip: Int64 = 0
+  private var remaining: Int64 = -1
+  private var pendingChunks: [Data] = []
+  private var pendingBytes = 0
+  private var sending = false
+  private var suspended = false
+  private var taskRef: URLSessionDataTask?
+
+  init(
+    request: URLRequest,
+    publicOnly: Bool,
+    mediaType: String?,
+    connection: NWConnection,
+    queue: DispatchQueue,
+    server: LocalProxyServer
+  ) {
+    self.request = request
+    self.publicOnly = publicOnly
+    self.mediaType = mediaType
+    self.isHead = request.httpMethod == "HEAD"
+    self.connection = connection
+    self.connQueue = queue
+    self.server = server
+  }
+
+  func attach(_ task: URLSessionDataTask) {
+    lock.lock()
+    let alreadyClosed = closed
+    if !alreadyClosed {
+      taskRef = task
+    }
+    lock.unlock()
+    if alreadyClosed {
+      task.cancel()
+    }
+  }
+
+  func cancelFromClient() {
+    lock.lock()
+    closed = true
+    pendingChunks.removeAll()
+    pendingBytes = 0
+    lock.unlock()
+    cancelUpstream()
+  }
+
+  private func cancelUpstream() {
+    lock.lock()
+    let task = taskRef
+    let wasSuspended = suspended
+    suspended = false
+    lock.unlock()
+    if wasSuspended { task?.resume() }
+    task?.cancel()
+  }
+
+  private func pumpNext() {
+    lock.lock()
+    if closed || sending {
+      lock.unlock()
+      return
+    }
+    if pendingChunks.isEmpty {
+      let shouldFinish = upstreamDone || rangeSatisfied
+      if shouldFinish {
+        closed = true
+      }
+      lock.unlock()
+      if shouldFinish {
+        server?.finishSegmentStream(on: connection, queue: connQueue)
+      }
+      return
+    }
+    let next = pendingChunks.removeFirst()
+    sending = true
+    lock.unlock()
+
+    connection.send(content: next, completion: .contentProcessed { [weak self] error in
+      guard let self else {
+        return
+      }
+      if error != nil {
+        self.lock.lock()
+        self.closed = true
+        self.pendingChunks.removeAll()
+        self.pendingBytes = 0
+        self.lock.unlock()
+        self.server?.clearSegmentCloseHandler(for: self.connection)
+        self.cancelUpstream()
+        self.connection.cancel()
+        return
+      }
+      self.lock.lock()
+      self.sending = false
+      self.pendingBytes = max(0, self.pendingBytes - next.count)
+      let shouldResume = self.suspended && self.pendingBytes < self.lowWaterBytes && !self.closed && !self.rangeSatisfied && !self.upstreamDone
+      let task = shouldResume ? self.taskRef : nil
+      if shouldResume { self.suspended = false }
+      self.lock.unlock()
+      task?.resume()
+      self.pumpNext()
+    })
+  }
+
+  func handleResponse(_ response: HTTPURLResponse) -> Bool {
+    guard let server else { return false }
+    let type = response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
+    guard !publicOnly || (!type.lowercased().contains("mpegurl") && !(300...399).contains(response.statusCode)) else {
+      return false
+    }
+    var headers = server.corsHeadersForSegment()
+    headers["Content-Type"] = mediaType ?? type
+    headers["Content-Range"] = response.value(forHTTPHeaderField: "Content-Range")
+    headers["Accept-Ranges"] = response.value(forHTTPHeaderField: "Accept-Ranges")
+    headers["Cache-Control"] = "no-store"
+    let length = isHead
+      ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
+      : response.expectedContentLength
+    let identity = response.value(forHTTPHeaderField: "Content-Encoding") == nil
+    let range = response.statusCode == 200 && identity
+      ? LocalProxyServer.boundedRange(request.value(forHTTPHeaderField: "Range"), total: length) : nil
+    let localSkip = range?.lowerBound ?? 0
+    let localRemaining = range.map { $0.upperBound - $0.lowerBound + 1 } ?? -1
+    if let range {
+      let total = length >= 0 ? String(length) : "*"
+      headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(total)"
+      headers["Content-Length"] = String(localRemaining)
+    } else if length >= 0 && identity {
+      headers["Content-Length"] = String(length)
+    }
+    let headerData = LocalProxyServer.makeResponseHeader(status: range == nil ? response.statusCode : 206, headers: headers)
+    lock.lock()
+    if closed {
+      lock.unlock()
+      return false
+    }
+    started = true
+    skip = localSkip
+    remaining = localRemaining
+    pendingChunks.append(headerData)
+    pendingBytes += headerData.count
+    if isHead {
+      upstreamDone = true
+    }
+    lock.unlock()
+    pumpNext()
+    return !isHead
+  }
+
+  func handleData(_ chunk: Data) {
+    lock.lock()
+    if closed || rangeSatisfied || isHead {
+      lock.unlock()
+      return
+    }
+    var slice = chunk
+    if skip > 0 {
+      if Int64(slice.count) <= skip {
+        skip -= Int64(slice.count)
+        lock.unlock()
+        return
+      }
+      slice = slice.subdata(in: Int(skip)..<slice.count)
+      skip = 0
+    }
+    var shouldCancelForRange = false
+    if remaining > 0 {
+      if Int64(slice.count) >= remaining {
+        slice = slice.subdata(in: 0..<Int(remaining))
+        remaining = 0
+        rangeSatisfied = true
+        shouldCancelForRange = true
+      } else {
+        remaining -= Int64(slice.count)
+      }
+    }
+    var shouldSuspend = false
+    var taskToSuspend: URLSessionDataTask?
+    if !slice.isEmpty {
+      pendingChunks.append(slice)
+      pendingBytes += slice.count
+      if !shouldCancelForRange && !suspended && pendingBytes >= highWaterBytes {
+        suspended = true
+        shouldSuspend = true
+        taskToSuspend = taskRef
+      }
+    }
+    lock.unlock()
+    if shouldSuspend { taskToSuspend?.suspend() }
+    pumpNext()
+    if shouldCancelForRange { cancelUpstream() }
+  }
+
+  func handleComplete(_ error: Error?) {
+    lock.lock()
+    let alreadyClosed = closed
+    let didStart = started
+    let satisfied = didStart && (rangeSatisfied || isHead)
+    if error == nil || satisfied {
+      upstreamDone = true
+    } else {
+      closed = true
+      pendingChunks.removeAll()
+      pendingBytes = 0
+    }
+    taskRef = nil
+    lock.unlock()
+
+    if alreadyClosed { return }
+    guard let server else {
+      connection.cancel()
+      return
+    }
+    if error != nil && !satisfied {
+      server.failSegmentStream(on: connection, queue: connQueue, started: didStart)
+      return
+    }
+    pumpNext()
+  }
+}
+
 final class LocalProxyServer {
   let sessionSecret: String
   let platformName: String
@@ -84,26 +361,39 @@ final class LocalProxyServer {
   var onNativeAction: ((NativeActionEvent) -> Void)?
 
   private var listener: NWListener?
-  private let queue = DispatchQueue(label: "app.panda.ios.proxy", qos: .userInitiated, attributes: .concurrent)
+  private var listenerFailed = false
+  private var lastPort: UInt16 = 0
+  private let listenerQueue = DispatchQueue(label: "app.panda.ios.proxy.listener", qos: .userInitiated)
+  private let connectionQueues: [DispatchQueue] = (0..<4).map {
+    DispatchQueue(label: "app.panda.ios.proxy.conn.\($0)", qos: .userInitiated)
+  }
+  private var nextConnectionQueue = 0
+  private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
+  private var airPlayConnections: Set<ObjectIdentifier> = []
+  private var connectionCloseHandlers: [ObjectIdentifier: () -> Void] = [:]
+  private let maxConnections = 64
   private let stateLock = NSLock()
   private let airPlayLock = NSLock()
   private var airPlay: AirPlayRelay?
   private var playlists: [String: String] = [:]
   private var playlistOrder: [String] = []
   private let maxPlaylists = 32
-  private let noRedirectDelegate = NoRedirectSessionDelegate()
+  private let noRedirectDelegate: NoRedirectSessionDelegate
   private let publicRoutes: PublicRouteProxy
   private var publicTextSession: URLSession?
   private var publicMediaSession: URLSession?
   private let airPlayMediaSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
+    config.httpCookieAcceptPolicy = .never
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.urlCache = nil
     config.timeoutIntervalForRequest = 30
     config.timeoutIntervalForResource = 3600
     config.httpAdditionalHeaders = ["Accept-Encoding": "identity"]
     return URLSession(configuration: config)
   }()
-  private lazy var redirectSession: URLSession = {
+  private let redirectSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
     config.httpCookieAcceptPolicy = .never
@@ -113,16 +403,7 @@ final class LocalProxyServer {
     config.timeoutIntervalForResource = 45
     return URLSession(configuration: config)
   }()
-  private lazy var noRedirectSession: URLSession = {
-    let config = URLSessionConfiguration.ephemeral
-    config.httpShouldSetCookies = false
-    config.httpCookieAcceptPolicy = .never
-    config.requestCachePolicy = .reloadIgnoringLocalCacheData
-    config.urlCache = nil
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 45
-    return URLSession(configuration: config, delegate: noRedirectDelegate, delegateQueue: nil)
-  }()
+  private let noRedirectSession: URLSession
 
   private(set) var port: UInt16 = 0
 
@@ -148,96 +429,324 @@ final class LocalProxyServer {
     self.appVersion = appVersion
     self.sessionSecret = sessionSecret
     self.publicRoutes = publicRoutes
+    let noRedirectConfig = URLSessionConfiguration.ephemeral
+    noRedirectConfig.httpShouldSetCookies = false
+    noRedirectConfig.httpCookieAcceptPolicy = .never
+    noRedirectConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+    noRedirectConfig.urlCache = nil
+    noRedirectConfig.timeoutIntervalForRequest = 20
+    noRedirectConfig.timeoutIntervalForResource = 45
+    let delegate = NoRedirectSessionDelegate()
+    self.noRedirectDelegate = delegate
+    self.noRedirectSession = URLSession(configuration: noRedirectConfig, delegate: delegate, delegateQueue: nil)
     try? FileManager.default.createDirectory(at: self.storageRoot, withIntermediateDirectories: true)
   }
 
   deinit {
     stop()
+    redirectSession.invalidateAndCancel()
+    noRedirectSession.invalidateAndCancel()
+    airPlayMediaSession.invalidateAndCancel()
   }
 
   @discardableResult
   func start() throws -> UInt16 {
-    if port != 0, listener != nil { return port }
+    try start(preferredPort: nil)
+  }
+
+  @discardableResult
+  private func start(preferredPort: UInt16?) throws -> UInt16 {
+    stateLock.lock()
+    let existingPort = (port != 0 && listener != nil && !listenerFailed) ? port : 0
+    stateLock.unlock()
+    if existingPort != 0 { return existingPort }
+
     try publicRoutes.start()
-    publicTextSession = publicRoutes.makeSession(resourceTimeout: 15)
-    publicMediaSession = publicRoutes.makeSession(resourceTimeout: 3600)
+    rebuildPublicSessions()
+    return try startLoopbackListener(preferredPort: preferredPort)
+  }
+
+  private func rebuildPublicSessions() {
+    let nextText = publicRoutes.makeSession(resourceTimeout: 20)
+    let nextMedia = publicRoutes.makeSession(resourceTimeout: 3600)
+    stateLock.lock()
+    let oldText = publicTextSession
+    let oldMedia = publicMediaSession
+    publicTextSession = nextText
+    publicMediaSession = nextMedia
+    stateLock.unlock()
+    oldText?.invalidateAndCancel()
+    oldMedia?.invalidateAndCancel()
+  }
+
+  private func startLoopbackListener(preferredPort: UInt16?) throws -> UInt16 {
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
-    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+    let bindPort: NWEndpoint.Port = preferredPort.flatMap { NWEndpoint.Port(rawValue: $0) } ?? .any
+    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: bindPort)
 
     let nwListener = try NWListener(using: params)
     let readySem = DispatchSemaphore(value: 0)
+    let startupLock = NSLock()
+    var startupSignaled = false
     var startError: Error?
 
-    nwListener.stateUpdateHandler = { [weak self] state in
+    nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
       switch state {
       case .ready:
-        if let actualPort = nwListener.port?.rawValue {
-          self?.port = actualPort
+        let actualPort = nwListener?.port?.rawValue ?? 0
+        if let self {
+          self.stateLock.lock()
+          if self.listener === nwListener {
+            self.port = actualPort
+            if actualPort != 0 { self.lastPort = actualPort }
+            self.listenerFailed = false
+          }
+          self.stateLock.unlock()
         }
-        readySem.signal()
+        startupLock.lock()
+        let shouldSignal = !startupSignaled
+        startupSignaled = true
+        startupLock.unlock()
+        if shouldSignal { readySem.signal() }
       case .failed(let error):
-        startError = error
-        readySem.signal()
+        startupLock.lock()
+        let duringStartup = !startupSignaled
+        if duringStartup {
+          startupSignaled = true
+          startError = error
+        }
+        startupLock.unlock()
+        if duringStartup {
+          readySem.signal()
+        } else if let self {
+          self.stateLock.lock()
+          let active = self.listener === nwListener
+          if active {
+            self.listenerFailed = true
+            self.listener = nil
+            self.port = 0
+          }
+          self.stateLock.unlock()
+          if active {
+            nwListener?.stateUpdateHandler = nil
+            nwListener?.newConnectionHandler = nil
+            nwListener?.cancel()
+          }
+        }
+      case .cancelled:
+        startupLock.lock()
+        let duringStartup = !startupSignaled
+        if duringStartup {
+          startupSignaled = true
+          startError = URLError(.cancelled)
+        }
+        startupLock.unlock()
+        if duringStartup {
+          readySem.signal()
+        } else if let self {
+          self.stateLock.lock()
+          if self.listener === nwListener {
+            self.listener = nil
+            self.port = 0
+          }
+          self.stateLock.unlock()
+        }
       default:
         break
       }
     }
 
     nwListener.newConnectionHandler = { [weak self] connection in
-      self?.handleConnection(connection)
+      guard let self else { connection.cancel(); return }
+      self.handleConnection(connection)
     }
 
+    stateLock.lock()
+    self.listenerFailed = false
     self.listener = nwListener
-    nwListener.start(queue: queue)
+    stateLock.unlock()
+    nwListener.start(queue: listenerQueue)
 
     if readySem.wait(timeout: .now() + 15) == .timedOut {
-      nwListener.cancel()
-      stop()
+      cancelLoopbackListener()
       throw NSError(domain: "LocalProxyServer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timed out starting loopback proxy"])
     }
-    if let err = startError {
-      nwListener.cancel()
-      stop()
+    startupLock.lock()
+    let err = startError
+    startupLock.unlock()
+    if let err {
+      cancelLoopbackListener()
       throw err
     }
-    guard port != 0 else {
-      nwListener.cancel()
-      stop()
+    stateLock.lock()
+    let boundPort = port
+    stateLock.unlock()
+    guard boundPort != 0 else {
+      cancelLoopbackListener()
       throw NSError(domain: "LocalProxyServer", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port"])
     }
-    return port
+    return boundPort
+  }
+
+  private func cancelLoopbackListener() {
+    stateLock.lock()
+    let currentListener = listener
+    listener = nil
+    port = 0
+    let remaining = Array(activeConnections.values)
+    let closeHandlers = Array(connectionCloseHandlers.values)
+    activeConnections.removeAll()
+    connectionCloseHandlers.removeAll()
+    stateLock.unlock()
+
+    currentListener?.stateUpdateHandler = nil
+    currentListener?.newConnectionHandler = nil
+    currentListener?.cancel()
+    closeHandlers.forEach { $0() }
+    remaining.forEach { $0.cancel() }
+  }
+
+  /// Ensures both the loopback server and internal public-route proxy are listening
+  /// (e.g. after iOS suspends the app in background and reclaims sockets).
+  /// Returns `true` if `origin` (listening port) changed and the WebView should reload the new origin.
+  @discardableResult
+  func ensureRunning() throws -> Bool {
+    let publicChanged = try publicRoutes.ensureRunning()
+    stateLock.lock()
+    let needsPublicSessions = publicChanged || publicTextSession == nil || publicMediaSession == nil
+    let healthy = listener != nil && !listenerFailed && port != 0
+    let previousPort = lastPort
+    stateLock.unlock()
+
+    if needsPublicSessions {
+      rebuildPublicSessions()
+    }
+    if healthy { return false }
+
+    cancelLoopbackListener()
+    if previousPort != 0 {
+      do {
+        let rebound = try startLoopbackListener(preferredPort: previousPort)
+        return rebound != previousPort
+      } catch {
+        cancelLoopbackListener()
+      }
+    }
+    let rebound = try startLoopbackListener(preferredPort: nil)
+    return rebound != previousPort
+  }
+
+  func releaseMemory() {
+    URLCache.shared.removeAllCachedResponses()
+    stateLock.lock()
+    let retain = 4
+    while playlistOrder.count > retain {
+      let oldest = playlistOrder.removeFirst()
+      playlists.removeValue(forKey: oldest)
+    }
+    stateLock.unlock()
   }
 
   func stop() {
-    listener?.cancel()
-    listener = nil
-    port = 0
-    publicTextSession?.invalidateAndCancel()
-    publicMediaSession?.invalidateAndCancel()
+    cancelLoopbackListener()
+    stateLock.lock()
+    listenerFailed = false
+    let oldText = publicTextSession
+    let oldMedia = publicMediaSession
     publicTextSession = nil
     publicMediaSession = nil
+    stateLock.unlock()
+    oldText?.invalidateAndCancel()
+    oldMedia?.invalidateAndCancel()
     publicRoutes.stop()
     stopAirPlay()
   }
 
   // MARK: - Connection & HTTP Parsing
 
-  private func handleConnection(_ connection: NWConnection) {
-    connection.start(queue: queue)
-    readRequest(on: connection, buffer: Data(), expectedTotal: nil)
+  private func nextConnectionQueueForClient() -> DispatchQueue {
+    stateLock.lock()
+    let selected = connectionQueues[nextConnectionQueue % connectionQueues.count]
+    nextConnectionQueue = (nextConnectionQueue + 1) % connectionQueues.count
+    stateLock.unlock()
+    return selected
   }
 
-  private func readRequest(on connection: NWConnection, buffer: Data, expectedTotal: Int?, airPlay: AirPlayMedia? = nil) {
+  private func registerCloseHandler(for connection: NWConnection, handler: @escaping () -> Void) {
+    let key = ObjectIdentifier(connection)
+    stateLock.lock()
+    let isActive = activeConnections[key] != nil || airPlayConnections.contains(key)
+    if isActive {
+      connectionCloseHandlers[key] = handler
+    }
+    stateLock.unlock()
+    if !isActive {
+      handler()
+    }
+  }
+
+  private func clearCloseHandler(for connection: NWConnection) {
+    let key = ObjectIdentifier(connection)
+    stateLock.lock()
+    connectionCloseHandlers.removeValue(forKey: key)
+    stateLock.unlock()
+  }
+
+  private func handleConnection(_ connection: NWConnection) {
+    let key = ObjectIdentifier(connection)
+    stateLock.lock()
+    guard activeConnections.count < maxConnections else {
+      stateLock.unlock()
+      connection.cancel()
+      return
+    }
+    activeConnections[key] = connection
+    let connQueue = connectionQueues[nextConnectionQueue % connectionQueues.count]
+    nextConnectionQueue = (nextConnectionQueue + 1) % connectionQueues.count
+    stateLock.unlock()
+
+    connection.stateUpdateHandler = { [weak self] state in
+      switch state {
+      case .cancelled, .failed:
+        guard let self else { return }
+        self.stateLock.lock()
+        self.activeConnections.removeValue(forKey: key)
+        let closeHandler = self.connectionCloseHandlers.removeValue(forKey: key)
+        self.stateLock.unlock()
+        closeHandler?()
+      default:
+        break
+      }
+    }
+
+    connection.start(queue: connQueue)
+    let timeout = DispatchWorkItem { [weak connection] in
+      connection?.cancel()
+    }
+    connQueue.asyncAfter(deadline: .now() + 15, execute: timeout)
+    readRequest(on: connection, queue: connQueue, buffer: Data(), expectedTotal: nil, timeout: timeout)
+  }
+
+  private func readRequest(
+    on connection: NWConnection,
+    queue connQueue: DispatchQueue,
+    buffer: Data,
+    expectedTotal: Int?,
+    timeout: DispatchWorkItem?,
+    airPlay: AirPlayMedia? = nil
+  ) {
     let maxBodyBytes = airPlay == nil ? 8 * 1024 * 1024 : 16 * 1024
     let headerAllowance = airPlay == nil ? 64 * 1024 : 16 * 1024
     let maxRequestBytes = maxBodyBytes + headerAllowance
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
+        timeout?.cancel()
         connection.cancel()
         return
       }
       if error != nil {
+        timeout?.cancel()
         connection.cancel()
         return
       }
@@ -247,48 +756,54 @@ final class LocalProxyServer {
       }
       let separator = expectedTotal == nil ? next.range(of: Data("\r\n\r\n".utf8)) : nil
       if next.count > maxRequestBytes || (expectedTotal == nil && separator == nil && next.count > headerAllowance) {
-        self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8))
+        timeout?.cancel()
+        self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8), queue: connQueue)
         return
       }
 
       var total = expectedTotal
       if total == nil, let sepRange = separator {
         guard sepRange.upperBound <= headerAllowance else {
-          self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8))
+          timeout?.cancel()
+          self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8), queue: connQueue)
           return
         }
         let headerData = next.subdata(in: 0..<sepRange.lowerBound)
         guard let contentLength = self.parseContentLength(headerData), contentLength >= 0 else {
-          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+          timeout?.cancel()
+          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8), queue: connQueue)
           return
         }
         guard contentLength <= maxBodyBytes else {
-          self.sendResponse(connection, status: 413, headers: [:], body: Data())
+          timeout?.cancel()
+          self.sendResponse(connection, status: 413, headers: [:], body: Data(), queue: connQueue)
           return
         }
         total = sepRange.upperBound + contentLength
       }
 
       if let required = total, next.count >= required {
+        timeout?.cancel()
         let fullData = next.prefix(required)
-        self.dispatchRawHTTP(Data(fullData), on: connection, airPlay: airPlay)
+        self.dispatchRawHTTP(Data(fullData), on: connection, queue: connQueue, airPlay: airPlay)
         return
       }
 
       if isComplete {
+        timeout?.cancel()
         if let required = total, next.count < required {
-          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8), queue: connQueue)
           return
         }
         if !next.isEmpty {
-          self.dispatchRawHTTP(next, on: connection, airPlay: airPlay)
+          self.dispatchRawHTTP(next, on: connection, queue: connQueue, airPlay: airPlay)
         } else {
           connection.cancel()
         }
         return
       }
 
-      self.readRequest(on: connection, buffer: next, expectedTotal: total, airPlay: airPlay)
+      self.readRequest(on: connection, queue: connQueue, buffer: next, expectedTotal: total, timeout: timeout, airPlay: airPlay)
     }
   }
 
@@ -315,18 +830,18 @@ final class LocalProxyServer {
     let body: Data
   }
 
-  private func dispatchRawHTTP(_ raw: Data, on connection: NWConnection, airPlay: AirPlayMedia?) {
+  private func dispatchRawHTTP(_ raw: Data, on connection: NWConnection, queue connQueue: DispatchQueue, airPlay: AirPlayMedia?) {
     guard let req = parseHTTPRequest(raw) else {
-      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8), queue: connQueue)
       return
     }
     if let airPlay {
-      serveAirPlay(req, media: airPlay, on: connection)
+      serveAirPlay(req, media: airPlay, on: connection, queue: connQueue)
       return
     }
 
     if req.method == "OPTIONS" {
-      sendResponse(connection, status: 204, headers: corsHeaders(), body: Data())
+      sendResponse(connection, status: 204, headers: corsHeaders(), body: Data(), queue: connQueue)
       return
     }
 
@@ -336,16 +851,16 @@ final class LocalProxyServer {
     }
     if req.path == "/__panda/fetch" && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
-      handleProxyFetch(req, on: connection)
+      handleProxyFetch(req, on: connection, queue: connQueue)
       return
     }
 #if os(iOS)
     if ["/__panda/spider/sniff", "/__panda/spider/cancel"].contains(req.path) && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: [:], body: Data())
+        sendResponse(connection, status: 401, headers: [:], body: Data(), queue: connQueue)
         return
       }
       if req.path == "/__panda/spider/cancel" { handleWebParserCancellation(req, on: connection) }
@@ -356,7 +871,7 @@ final class LocalProxyServer {
     if req.path.hasPrefix("/__panda/img/") && req.method == "GET" {
       let tokenPart = String(req.path.dropFirst("/__panda/img/".count))
       guard tokenPart == sessionSecret else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
       handleImageProxy(req, on: connection)
@@ -364,7 +879,7 @@ final class LocalProxyServer {
     }
     if req.path == "/__panda/playlist" && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
       handleRegisterPlaylist(req, on: connection)
@@ -377,15 +892,15 @@ final class LocalProxyServer {
     if req.path.hasPrefix("/__panda/seg/") && req.method == "GET" {
       let tokenPart = String(req.path.dropFirst("/__panda/seg/".count))
       guard tokenPart == sessionSecret else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
-      handleSegmentProxy(req, on: connection)
+      handleSegmentProxy(req, on: connection, queue: connQueue)
       return
     }
     if req.path.hasPrefix("/__panda/storage/") {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
       handleStorage(req, on: connection)
@@ -393,7 +908,7 @@ final class LocalProxyServer {
     }
     if req.path.hasPrefix("/__panda/native/") && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
+        sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), queue: connQueue)
         return
       }
       handleNativeAction(req, on: connection)
@@ -401,7 +916,7 @@ final class LocalProxyServer {
     }
     if req.path.hasPrefix("/__panda/cast/") && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
-        sendResponse(connection, status: 401, headers: [:], body: Data())
+        sendResponse(connection, status: 401, headers: [:], body: Data(), queue: connQueue)
         return
       }
       handleAirPlay(req, on: connection)
@@ -413,7 +928,7 @@ final class LocalProxyServer {
       return
     }
 
-    sendResponse(connection, status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8))
+    sendResponse(connection, status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8), queue: connQueue)
   }
 
   private func parseHTTPRequest(_ raw: Data) -> ParsedHTTPRequest? {
@@ -467,14 +982,14 @@ final class LocalProxyServer {
     ], body: data)
   }
 
-  private func handleProxyFetch(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+  private func handleProxyFetch(_ req: ParsedHTTPRequest, on connection: NWConnection, queue connQueue: DispatchQueue) {
     guard let json = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any],
           let urlString = json["url"] as? String,
           let url = URL(string: urlString),
           let scheme = url.scheme?.lowercased(),
           scheme == "http" || scheme == "https"
     else {
-      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Invalid URL".utf8))
+      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Invalid URL".utf8), queue: connQueue)
       return
     }
 
@@ -500,10 +1015,10 @@ final class LocalProxyServer {
     }
     if publicOnly {
       guard method == "GET" || (method == "POST" && (upstreamReq.httpBody?.count ?? 0) <= 2 * 1024 * 1024) else {
-        sendResponse(connection, status: 400, headers: [:], body: Data())
+        sendResponse(connection, status: 400, headers: [:], body: Data(), queue: connQueue)
         return
       }
-      handlePublicFetch(upstreamReq, followRedirects: followRedirects, on: connection)
+      handlePublicFetch(upstreamReq, followRedirects: followRedirects, on: connection, queue: connQueue)
       return
     }
 
@@ -513,13 +1028,14 @@ final class LocalProxyServer {
         connection.cancel()
         return
       }
+      self.clearCloseHandler(for: connection)
       if let error {
         self.sendResponse(connection, status: 200, headers: [
           "Content-Type": "text/plain; charset=utf-8",
           "X-Upstream-Status": "0",
           "X-Upstream-Url": urlString,
           "Cache-Control": "no-store",
-        ], body: Data(error.localizedDescription.utf8))
+        ], body: Data(error.localizedDescription.utf8), queue: connQueue)
         return
       }
 
@@ -540,34 +1056,98 @@ final class LocalProxyServer {
         "X-Upstream-Url": finalUrl,
         "X-Upstream-Headers": Self.upstreamHeaders(httpResp),
         "Cache-Control": "no-store",
-      ], body: payload)
+      ], body: payload, queue: connQueue)
+    }
+    registerCloseHandler(for: connection) { [weak task] in
+      task?.cancel()
     }
     task.resume()
   }
 
-  private func handlePublicFetch(_ request: URLRequest, followRedirects: Bool, on connection: NWConnection) {
-    Task {
-      do {
-        let (bytes, response) = try await publicResponse(request, session: publicTextSession, followRedirects: followRedirects)
-        defer { bytes.task.cancel() }
-        let limit = 2 * 1024 * 1024
-        guard response.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
-        var body = Data()
-        for try await byte in bytes {
-          guard body.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
-          body.append(byte)
+  private func handlePublicFetch(_ request: URLRequest, followRedirects: Bool, on connection: NWConnection, queue connQueue: DispatchQueue) {
+    stateLock.lock()
+    let session = publicTextSession
+    stateLock.unlock()
+    guard let session else {
+      sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
+        body: Data("Upstream request failed".utf8), queue: connQueue)
+      return
+    }
+    let limit = 2 * 1024 * 1024
+    let lock = NSLock()
+    var httpResponse: HTTPURLResponse?
+    var body = Data()
+    var overflow = false
+    var taskRef: URLSessionDataTask?
+    do {
+      let task = try publicRoutes.streamTask(
+        request,
+        session: session,
+        followRedirects: followRedirects,
+        onResponse: { response in
+          guard response.expectedContentLength <= Int64(limit) else {
+            lock.lock()
+            overflow = true
+            lock.unlock()
+            return false
+          }
+          lock.lock()
+          httpResponse = response
+          if response.expectedContentLength > 0 {
+            body.reserveCapacity(min(Int(response.expectedContentLength), limit))
+          }
+          lock.unlock()
+          return true
+        },
+        onData: { chunk in
+          lock.lock()
+          if overflow || body.count + chunk.count > limit {
+            overflow = true
+            let current = taskRef
+            lock.unlock()
+            current?.cancel()
+            return
+          }
+          body.append(chunk)
+          lock.unlock()
+        },
+        onComplete: { [weak self] error in
+          guard let self else {
+            connection.cancel()
+            return
+          }
+          self.clearCloseHandler(for: connection)
+          lock.lock()
+          let response = httpResponse
+          let payload = body
+          let exceeded = overflow
+          body = Data()
+          taskRef = nil
+          lock.unlock()
+          guard error == nil, !exceeded, let response else {
+            self.sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
+              body: Data("Upstream request failed".utf8), queue: connQueue)
+            return
+          }
+          self.sendResponse(connection, status: 200, headers: [
+            "Content-Type": "application/octet-stream",
+            "X-Upstream-Status": String(response.statusCode),
+            "X-Upstream-Url": response.url?.absoluteString ?? request.url?.absoluteString ?? "",
+            "X-Upstream-Headers": Self.upstreamHeaders(response),
+            "Cache-Control": "no-store",
+          ], body: payload, queue: connQueue)
         }
-        sendResponse(connection, status: 200, headers: [
-          "Content-Type": "application/octet-stream",
-          "X-Upstream-Status": String(response.statusCode),
-          "X-Upstream-Url": response.url?.absoluteString ?? request.url?.absoluteString ?? "",
-          "X-Upstream-Headers": Self.upstreamHeaders(response),
-          "Cache-Control": "no-store",
-        ], body: body)
-      } catch {
-        sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
-          body: Data("Upstream request failed".utf8))
+      )
+      lock.lock()
+      taskRef = task
+      lock.unlock()
+      registerCloseHandler(for: connection) { [weak task] in
+        task?.cancel()
       }
+      task.resume()
+    } catch {
+      sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
+        body: Data("Upstream request failed".utf8), queue: connQueue)
     }
   }
 
@@ -623,13 +1203,6 @@ final class LocalProxyServer {
     return String(decoding: data, as: UTF8.self)
   }
 
-  private func publicResponse(
-    _ request: URLRequest, session: URLSession?, followRedirects: Bool
-  ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-    guard let session else { throw URLError(.networkConnectionLost) }
-    return try await publicRoutes.response(request, session: session, followRedirects: followRedirects)
-  }
-
   private func handleImageProxy(_ req: ParsedHTTPRequest, on connection: NWConnection) {
     guard let encoded = req.queryItems["u"],
           let rawUrl = Self.decodeBase64Url(encoded),
@@ -649,11 +1222,12 @@ final class LocalProxyServer {
     )
     upstream.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
-    redirectSession.dataTask(with: upstream) { [weak self] data, response, error in
+    let task = redirectSession.dataTask(with: upstream) { [weak self] data, response, error in
       guard let self else {
         connection.cancel()
         return
       }
+      self.clearCloseHandler(for: connection)
       guard error == nil, let httpResp = response as? HTTPURLResponse, let data else {
         self.sendResponse(connection, status: 502, headers: ["Content-Type": "text/plain"], body: Data("Bad Gateway".utf8))
         return
@@ -663,7 +1237,11 @@ final class LocalProxyServer {
       headers["Content-Type"] = contentType
       headers["Cache-Control"] = "public, max-age=86400"
       self.sendResponse(connection, status: httpResp.statusCode, headers: headers, body: data)
-    }.resume()
+    }
+    registerCloseHandler(for: connection) { [weak task] in
+      task?.cancel()
+    }
+    task.resume()
   }
 
   private func handleRegisterPlaylist(_ req: ParsedHTTPRequest, on connection: NWConnection) {
@@ -745,22 +1323,48 @@ final class LocalProxyServer {
     let listener = try NWListener(using: params)
     let relay = AirPlayRelay(media: media, listener: listener)
     let ready = DispatchSemaphore(value: 0)
+    let startupLock = NSLock()
+    var startupSignaled = false
     listener.stateUpdateHandler = { state in
       switch state {
-      case .ready, .failed, .cancelled: ready.signal()
+      case .ready, .failed, .cancelled:
+        startupLock.lock()
+        let shouldSignal = !startupSignaled
+        startupSignaled = true
+        startupLock.unlock()
+        if shouldSignal { ready.signal() }
       default: break
       }
     }
     listener.newConnectionHandler = { [weak self, weak relay] connection in
-      guard let self, let relay, relay.accept(connection) else { connection.cancel(); return }
-      connection.start(queue: self.queue)
-      self.readRequest(on: connection, buffer: Data(), expectedTotal: nil, airPlay: relay.media)
+      guard let self, let relay else { connection.cancel(); return }
+      let key = ObjectIdentifier(connection)
+      let accepted = relay.accept(connection) { [weak self] in
+        guard let self else { return }
+        self.stateLock.lock()
+        self.airPlayConnections.remove(key)
+        let closeHandler = self.connectionCloseHandlers.removeValue(forKey: key)
+        self.stateLock.unlock()
+        closeHandler?()
+      }
+      guard accepted else { connection.cancel(); return }
+      self.stateLock.lock()
+      self.airPlayConnections.insert(key)
+      self.stateLock.unlock()
+      let connQueue = self.nextConnectionQueueForClient()
+      connection.start(queue: connQueue)
+      let timeout = DispatchWorkItem { [weak connection] in connection?.cancel() }
+      connQueue.asyncAfter(deadline: .now() + 15, execute: timeout)
+      self.readRequest(on: connection, queue: connQueue, buffer: Data(), expectedTotal: nil, timeout: timeout, airPlay: relay.media)
     }
 
     airPlayLock.lock()
     defer { airPlayLock.unlock() }
-    guard port != 0 else { throw URLError(.cancelled) }
-    listener.start(queue: queue)
+    stateLock.lock()
+    let activePort = port
+    stateLock.unlock()
+    guard activePort != 0 else { throw URLError(.cancelled) }
+    listener.start(queue: listenerQueue)
     guard ready.wait(timeout: .now() + 15) == .success, let port = listener.port else {
       relay.stop()
       throw URLError(.cannotConnectToHost)
@@ -887,45 +1491,45 @@ final class LocalProxyServer {
     return query
   }
 
-  private func serveAirPlay(_ req: ParsedHTTPRequest, media: AirPlayMedia, on connection: NWConnection) {
+  private func serveAirPlay(_ req: ParsedHTTPRequest, media: AirPlayMedia, on connection: NWConnection, queue connQueue: DispatchQueue) {
     let resource = media.resources[req.path]
     let playlist = media.playlists[req.path]
     guard (playlist != nil || resource != nil), req.queryItems.isEmpty, req.body.isEmpty else {
-      sendResponse(connection, status: 404, headers: [:], body: Data())
+      sendResponse(connection, status: 404, headers: [:], body: Data(), queue: connQueue)
       return
     }
     if req.method == "OPTIONS" {
       var headers = corsHeaders()
       headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
-      sendResponse(connection, status: 204, headers: headers, body: Data())
+      sendResponse(connection, status: 204, headers: headers, body: Data(), queue: connQueue)
       return
     }
     guard req.method == "GET" || req.method == "HEAD" else {
-      sendResponse(connection, status: 405, headers: [:], body: Data())
+      sendResponse(connection, status: 405, headers: [:], body: Data(), queue: connQueue)
       return
     }
     if let playlist {
       var headers = corsHeaders()
       headers["Content-Type"] = "application/vnd.apple.mpegurl"
       headers["Cache-Control"] = "no-store"
-      sendResponse(connection, status: 200, headers: headers, body: playlist, headOnly: req.method == "HEAD")
+      sendResponse(connection, status: 200, headers: headers, body: playlist, headOnly: req.method == "HEAD", queue: connQueue)
     } else if let query = resource {
       let segment = ParsedHTTPRequest(method: req.method, target: req.target, path: req.path,
         queryItems: query, headers: req.headers, body: Data())
-      handleSegmentProxy(segment, on: connection, streaming: true, mediaType: media.playlists.isEmpty ? "video/mp4" : nil)
+      handleSegmentProxy(segment, on: connection, queue: connQueue, streaming: true, mediaType: media.playlists.isEmpty ? "video/mp4" : nil)
     } else {
-      sendResponse(connection, status: 404, headers: [:], body: Data())
+      sendResponse(connection, status: 404, headers: [:], body: Data(), queue: connQueue)
     }
   }
 
-  private func handleSegmentProxy(_ req: ParsedHTTPRequest, on connection: NWConnection, streaming: Bool = false, mediaType: String? = nil) {
+  private func handleSegmentProxy(_ req: ParsedHTTPRequest, on connection: NWConnection, queue connQueue: DispatchQueue, streaming: Bool = false, mediaType: String? = nil) {
     guard let encoded = req.queryItems["u"],
           let rawUrl = Self.decodeBase64Url(encoded),
           let url = URL(string: rawUrl),
           let scheme = url.scheme?.lowercased(),
           scheme == "http" || scheme == "https"
     else {
-      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Invalid segment URL".utf8))
+      sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Invalid segment URL".utf8), queue: connQueue)
       return
     }
 
@@ -957,21 +1561,22 @@ final class LocalProxyServer {
          (1...1024).contains(accept.utf8.count), accept.utf8.allSatisfy({ (32...126).contains($0) }) {
         upstream.setValue(accept, forHTTPHeaderField: "Accept")
       }
-      streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection)
+      streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection, queue: connQueue)
       return
     }
     if streaming || req.headers["range"] != nil || req.queryItems["h"] != nil {
-      streamSegment(upstream, publicOnly: false, mediaType: mediaType, on: connection)
+      streamSegment(upstream, publicOnly: false, mediaType: mediaType, on: connection, queue: connQueue)
       return
     }
 
-    redirectSession.dataTask(with: upstream) { [weak self] data, response, error in
+    let task = redirectSession.dataTask(with: upstream) { [weak self] data, response, error in
       guard let self else {
         connection.cancel()
         return
       }
+      self.clearCloseHandler(for: connection)
       guard error == nil, let httpResp = response as? HTTPURLResponse, let data else {
-        self.sendResponse(connection, status: 502, headers: self.corsHeaders(), body: Data("Upstream segment error".utf8))
+        self.sendResponse(connection, status: 502, headers: self.corsHeaders(), body: Data("Upstream segment error".utf8), queue: connQueue)
         return
       }
       var headers = self.corsHeaders()
@@ -981,8 +1586,12 @@ final class LocalProxyServer {
         headers["Content-Range"] = cr
       }
       headers["Cache-Control"] = "no-store"
-      self.sendResponse(connection, status: httpResp.statusCode, headers: headers, body: data)
-    }.resume()
+      self.sendResponse(connection, status: httpResp.statusCode, headers: headers, body: data, queue: connQueue)
+    }
+    registerCloseHandler(for: connection) { [weak task] in
+      task?.cancel()
+    }
+    task.resume()
   }
 
   static func isPlaybackHeader(_ key: String, _ value: String) -> Bool {
@@ -993,86 +1602,85 @@ final class LocalProxyServer {
       (1...limit).contains(value.utf8.count) && value.utf8.allSatisfy { (32...126).contains($0) }
   }
 
-  private func streamSegment(_ request: URLRequest, publicOnly: Bool, mediaType: String?, on connection: NWConnection) {
-    Task {
-      var started = false
-      do {
-        let bytes: URLSession.AsyncBytes
-        let response: HTTPURLResponse
-        if publicOnly {
-          (bytes, response) = try await publicResponse(request, session: publicMediaSession, followRedirects: true)
-        } else {
-          let (stream, rawResponse) = try await airPlayMediaSession.bytes(for: request)
-          guard let http = rawResponse as? HTTPURLResponse else {
-            stream.task.cancel()
-            throw URLError(.badServerResponse)
-          }
-          (bytes, response) = (stream, http)
-        }
-        defer { bytes.task.cancel() }
-        let type = response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
-        guard !publicOnly || (!type.lowercased().contains("mpegurl") && !(300...399).contains(response.statusCode)) else {
-          throw URLError(.badServerResponse)
-        }
-        var headers = corsHeaders()
-        headers["Content-Type"] = mediaType ?? type
-        headers["Content-Range"] = response.value(forHTTPHeaderField: "Content-Range")
-        headers["Accept-Ranges"] = response.value(forHTTPHeaderField: "Accept-Ranges")
-        headers["Cache-Control"] = "no-store"
-        let length = request.httpMethod == "HEAD"
-          ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
-          : response.expectedContentLength
-        let identity = response.value(forHTTPHeaderField: "Content-Encoding") == nil
-        let range = response.statusCode == 200 && identity
-          ? Self.boundedRange(request.value(forHTTPHeaderField: "Range"), total: length) : nil
-        var skip = range?.lowerBound ?? 0
-        var remaining = range.map { $0.upperBound - $0.lowerBound + 1 } ?? -1
-        if let range {
-          let total = length >= 0 ? String(length) : "*"
-          headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(total)"
-          headers["Content-Length"] = String(remaining)
-        } else if length >= 0 && identity {
-          headers["Content-Length"] = String(length)
-        }
-        started = true
-        try await sendChunk(Self.responseHeader(status: range == nil ? response.statusCode : 206, headers: headers), on: connection)
-        if request.httpMethod == "HEAD" {
-          finishStream(on: connection)
-          return
-        }
-        var chunk = Data()
-        chunk.reserveCapacity(65536)
-        for try await byte in bytes {
-          if skip > 0 { skip -= 1; continue }
-          chunk.append(byte)
-          if remaining > 0 {
-            remaining -= 1
-            if remaining == 0 { break }
-          }
-          if chunk.count >= 65536 {
-            try await sendChunk(chunk, on: connection)
-            chunk.removeAll(keepingCapacity: true)
-          }
-        }
-        if !chunk.isEmpty { try await sendChunk(chunk, on: connection) }
-        finishStream(on: connection)
-      } catch {
-        if started { connection.cancel() }
-        else { sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8)) }
-      }
+  fileprivate func corsHeadersForSegment() -> [String: String] {
+    corsHeaders()
+  }
+
+  fileprivate static func makeResponseHeader(status: Int, headers: [String: String]) -> Data {
+    responseHeader(status: status, headers: headers)
+  }
+
+  fileprivate func clearSegmentCloseHandler(for connection: NWConnection) {
+    clearCloseHandler(for: connection)
+  }
+
+  fileprivate func finishSegmentStream(on connection: NWConnection, queue connQueue: DispatchQueue) {
+    clearCloseHandler(for: connection)
+    finishStream(on: connection, queue: connQueue)
+  }
+
+  fileprivate func failSegmentStream(on connection: NWConnection, queue connQueue: DispatchQueue, started: Bool) {
+    clearCloseHandler(for: connection)
+    if started {
+      connection.cancel()
+    } else {
+      sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8), queue: connQueue)
     }
   }
 
-  private func sendChunk(_ data: Data, on connection: NWConnection) async throws {
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      connection.send(content: data, completion: .contentProcessed { error in
-        if let error {
-          continuation.resume(throwing: error)
-        } else {
-          continuation.resume()
-        }
-      })
+  private func streamSegment(
+    _ request: URLRequest,
+    publicOnly: Bool,
+    mediaType: String?,
+    on connection: NWConnection,
+    queue connQueue: DispatchQueue
+  ) {
+    let stream = SegmentStreamSession(
+      request: request,
+      publicOnly: publicOnly,
+      mediaType: mediaType,
+      connection: connection,
+      queue: connQueue,
+      server: self
+    )
+    let task: URLSessionDataTask
+    if publicOnly {
+      stateLock.lock()
+      let session = publicMediaSession
+      stateLock.unlock()
+      guard let session else {
+        sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8), queue: connQueue)
+        return
+      }
+      do {
+        task = try publicRoutes.streamTask(
+          request,
+          session: session,
+          followRedirects: true,
+          onResponse: { stream.handleResponse($0) },
+          onData: { stream.handleData($0) },
+          onComplete: { stream.handleComplete($0) }
+        )
+      } catch {
+        sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8), queue: connQueue)
+        return
+      }
+    } else {
+      let delegate = DirectStreamDelegate(
+        onResponse: { stream.handleResponse($0) },
+        onData: { stream.handleData($0) },
+        onComplete: { stream.handleComplete($0) }
+      )
+      let directTask = airPlayMediaSession.dataTask(with: request)
+      directTask.delegate = delegate
+      task = directTask
     }
+
+    stream.attach(task)
+    registerCloseHandler(for: connection) {
+      stream.cancelFromClient()
+    }
+    task.resume()
   }
 
   private func handleStorage(_ req: ParsedHTTPRequest, on connection: NWConnection) {
@@ -1136,7 +1744,7 @@ final class LocalProxyServer {
     let candidate = webRoot.appendingPathComponent(trimmed).standardizedFileURL
     let rootPath = webRoot.path.hasSuffix("/") ? webRoot.path : webRoot.path + "/"
     guard candidate.path.hasPrefix(rootPath),
-          let data = try? Data(contentsOf: candidate)
+          let data = try? Data(contentsOf: candidate, options: .mappedIfSafe)
     else {
       sendResponse(connection, status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8))
       return
@@ -1176,26 +1784,42 @@ final class LocalProxyServer {
     return Data((response + "Connection: close\r\n\r\n").utf8)
   }
 
-  private func sendResponse(_ connection: NWConnection, status: Int, headers: [String: String], body: Data, headOnly: Bool = false) {
+  private func sendResponse(
+    _ connection: NWConnection,
+    status: Int,
+    headers: [String: String],
+    body: Data,
+    headOnly: Bool = false,
+    queue: DispatchQueue? = nil
+  ) {
     var headers = headers
     if status != 204 { headers["Content-Length"] = String(body.count) }
-    var packet = Self.responseHeader(status: status, headers: headers)
-    if status != 204 && !headOnly {
-      packet.append(body)
-    }
+    let headerPacket = Self.responseHeader(status: status, headers: headers)
+    let closeQueue = queue ?? listenerQueue
+    let hasBody = status != 204 && !headOnly && !body.isEmpty
 
-    let closeQueue = queue
-    connection.send(content: packet, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
-      if error != nil {
-        connection.cancel()
-        return
-      }
-      Self.closeGracefully(connection, on: closeQueue)
-    })
+    if hasBody {
+      connection.send(content: headerPacket, isComplete: false, completion: .idempotent)
+      connection.send(content: body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+        if error != nil {
+          connection.cancel()
+          return
+        }
+        Self.closeGracefully(connection, on: closeQueue)
+      })
+    } else {
+      connection.send(content: headerPacket, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+        if error != nil {
+          connection.cancel()
+          return
+        }
+        Self.closeGracefully(connection, on: closeQueue)
+      })
+    }
   }
 
-  private func finishStream(on connection: NWConnection) {
-    let closeQueue = queue
+  private func finishStream(on connection: NWConnection, queue: DispatchQueue? = nil) {
+    let closeQueue = queue ?? listenerQueue
     connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
       if error != nil {
         connection.cancel()
@@ -1226,7 +1850,7 @@ final class LocalProxyServer {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
       finish()
     }
-    queue.asyncAfter(deadline: .now() + 2, execute: fallback)
+    queue.asyncAfter(deadline: .now() + 0.3, execute: fallback)
   }
 
   private static func staticRange(_ header: String?, total: Int) -> ClosedRange<Int>? {

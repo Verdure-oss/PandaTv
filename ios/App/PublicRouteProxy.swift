@@ -12,10 +12,16 @@ final class PublicRouteProxy {
   private let resolver: Resolver
   private let connector: Connector
   private let queue = DispatchQueue(label: "app.panda.ios.public-proxy", qos: .userInitiated)
+  private let relayQueues: [DispatchQueue] = (0..<4).map {
+    DispatchQueue(label: "app.panda.ios.public-relay.\($0)", qos: .userInitiated)
+  }
+  private var nextRelayQueue = 0
   private let lock = NSLock()
   private var listener: NWListener?
   private var relays: [ObjectIdentifier: PublicRouteRelay] = [:]
   private var closed = true
+  private var failedAfterStart = false
+  private var lastPort: UInt16 = 0
   private var legacyLeaseEnabled = false
   private var activeTargets: [String: Int] = [:]
   private(set) var port: UInt16 = 0
@@ -31,20 +37,85 @@ final class PublicRouteProxy {
   deinit { stop() }
 
   func start() throws {
-    if listener != nil, port != 0 { return }
+    try start(preferredPort: nil)
+  }
+
+  private func start(preferredPort: UInt16?) throws {
+    lock.lock()
+    let alreadyRunning = listener != nil && !failedAfterStart && port != 0
+    lock.unlock()
+    if alreadyRunning { return }
+
     let parameters = NWParameters.tcp
-    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    parameters.allowLocalEndpointReuse = true
+    let bindPort: NWEndpoint.Port = preferredPort.flatMap { NWEndpoint.Port(rawValue: $0) } ?? .any
+    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: bindPort)
     let listener = try NWListener(using: parameters)
     let ready = DispatchSemaphore(value: 0)
+    let startupLock = NSLock()
+    var startupSignaled = false
     var startError: Error?
-    listener.stateUpdateHandler = { [weak self] state in
+    listener.stateUpdateHandler = { [weak self, weak listener] state in
       switch state {
       case .ready:
-        self?.port = listener.port?.rawValue ?? 0
-        ready.signal()
+        let actualPort = listener?.port?.rawValue ?? 0
+        if let self {
+          self.lock.lock()
+          if self.listener === listener {
+            self.port = actualPort
+            if actualPort != 0 { self.lastPort = actualPort }
+            self.failedAfterStart = false
+          }
+          self.lock.unlock()
+        }
+        startupLock.lock()
+        let shouldSignal = !startupSignaled
+        startupSignaled = true
+        startupLock.unlock()
+        if shouldSignal { ready.signal() }
       case .failed(let error):
-        startError = error
-        ready.signal()
+        startupLock.lock()
+        let duringStartup = !startupSignaled
+        if duringStartup {
+          startupSignaled = true
+          startError = error
+        }
+        startupLock.unlock()
+        if duringStartup {
+          ready.signal()
+        } else if let self {
+          self.lock.lock()
+          let active = self.listener === listener
+          if active {
+            self.failedAfterStart = true
+            self.listener = nil
+            self.port = 0
+          }
+          self.lock.unlock()
+          if active {
+            listener?.stateUpdateHandler = nil
+            listener?.newConnectionHandler = nil
+            listener?.cancel()
+          }
+        }
+      case .cancelled:
+        startupLock.lock()
+        let duringStartup = !startupSignaled
+        if duringStartup {
+          startupSignaled = true
+          startError = URLError(.cancelled)
+        }
+        startupLock.unlock()
+        if duringStartup {
+          ready.signal()
+        } else if let self {
+          self.lock.lock()
+          if self.listener === listener {
+            self.listener = nil
+            self.port = 0
+          }
+          self.lock.unlock()
+        }
       default: break
       }
     }
@@ -54,18 +125,53 @@ final class PublicRouteProxy {
     }
     lock.lock()
     closed = false
+    failedAfterStart = false
     self.listener = listener
     lock.unlock()
     listener.start(queue: queue)
-    guard ready.wait(timeout: .now() + 15) == .success, startError == nil, port != 0 else {
+    let waitResult = ready.wait(timeout: .now() + 15)
+    startupLock.lock()
+    let err = startError
+    startupLock.unlock()
+    lock.lock()
+    let boundPort = port
+    lock.unlock()
+    guard waitResult == .success, err == nil, boundPort != 0 else {
       stop()
-      throw startError ?? URLError(.cannotConnectToHost)
+      throw err ?? URLError(.cannotConnectToHost)
     }
+  }
+
+  /// Ensures the loopback public-route proxy listener is healthy (e.g. after iOS background suspension).
+  /// Returns `true` if the listening port changed and callers should rebuild URLSessions.
+  @discardableResult
+  func ensureRunning() throws -> Bool {
+    lock.lock()
+    let healthy = !closed && !failedAfterStart && listener != nil && port != 0
+    let previousPort = lastPort
+    lock.unlock()
+    if healthy { return false }
+
+    stop()
+    if previousPort != 0 {
+      do {
+        try start(preferredPort: previousPort)
+        return false
+      } catch {
+        stop()
+      }
+    }
+    try start(preferredPort: nil)
+    lock.lock()
+    let changed = port != previousPort
+    lock.unlock()
+    return changed
   }
 
   func stop() {
     lock.lock()
     closed = true
+    failedAfterStart = false
     let listener = self.listener
     self.listener = nil
     port = 0
@@ -75,6 +181,7 @@ final class PublicRouteProxy {
     activeTargets.removeAll()
     lock.unlock()
     listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
     listener?.cancel()
     remaining.forEach { $0.cancel() }
   }
@@ -141,6 +248,31 @@ final class PublicRouteProxy {
     return (bytes, response)
   }
 
+  func streamTask(
+    _ request: URLRequest,
+    session: URLSession,
+    followRedirects: Bool,
+    onResponse: @escaping (HTTPURLResponse) -> Bool,
+    onData: @escaping (Data) -> Void,
+    onComplete: @escaping (Error?) -> Void
+  ) throws -> URLSessionDataTask {
+    guard let url = request.url, Self.isAllowedURL(url) else { throw URLError(.badURL) }
+    let lease = TargetLease(proxy: self)
+    lease.acquire(url: url)
+    let delegate = PublicRouteStreamDelegate(
+      password: password,
+      port: port,
+      followRedirects: followRedirects,
+      lease: lease,
+      onResponse: onResponse,
+      onData: onData,
+      onComplete: onComplete
+    )
+    let task = session.dataTask(with: request)
+    task.delegate = delegate
+    return task
+  }
+
   fileprivate static func targetKey(host: String, port: UInt16) -> String {
     let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
     return "\(normalized):\(port)"
@@ -170,8 +302,12 @@ final class PublicRouteProxy {
 
   private func accept(_ connection: NWConnection) {
     let key = ObjectIdentifier(connection)
+    lock.lock()
+    guard !closed, relays.count < 64 else { lock.unlock(); connection.cancel(); return }
+    let relayQueue = relayQueues[nextRelayQueue % relayQueues.count]
+    nextRelayQueue = (nextRelayQueue + 1) % relayQueues.count
     let relay = PublicRouteRelay(
-      connection: connection, password: password, resolver: resolver, connector: connector,
+      connection: connection, queue: relayQueue, password: password, resolver: resolver, connector: connector,
       isLegacyTargetAuthorized: { [weak self] host, port in
         self?.isLegacyTargetAuthorized(host: host, port: port) ?? false
       }
@@ -181,8 +317,6 @@ final class PublicRouteProxy {
       self.relays[key] = nil
       self.lock.unlock()
     }
-    lock.lock()
-    guard !closed, relays.count < 64 else { lock.unlock(); connection.cancel(); return }
     relays[key] = relay
     lock.unlock()
     relay.start()
@@ -334,10 +468,10 @@ private final class TargetLease: @unchecked Sendable {
   }
 }
 
-private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   private let authentication: PublicProxyAuthentication
   private let followRedirects: Bool
-  private let lease: TargetLease?
+  fileprivate let lease: TargetLease?
   private var remaining = 5
 
   init(password: String, port: UInt16, followRedirects: Bool, lease: TargetLease? = nil) {
@@ -381,6 +515,52 @@ private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @
   }
 }
 
+private final class PublicRouteStreamDelegate: PublicRouteTaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
+  private let onResponse: (HTTPURLResponse) -> Bool
+  private let onData: (Data) -> Void
+  private let onComplete: (Error?) -> Void
+  private var completed = false
+
+  init(
+    password: String,
+    port: UInt16,
+    followRedirects: Bool,
+    lease: TargetLease,
+    onResponse: @escaping (HTTPURLResponse) -> Bool,
+    onData: @escaping (Data) -> Void,
+    onComplete: @escaping (Error?) -> Void
+  ) {
+    self.onResponse = onResponse
+    self.onData = onData
+    self.onComplete = onComplete
+    super.init(password: password, port: port, followRedirects: followRedirects, lease: lease)
+  }
+
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    lease?.releaseAll()
+    guard let http = response as? HTTPURLResponse else {
+      completionHandler(.cancel)
+      return
+    }
+    completionHandler(onResponse(http) ? .allow : .cancel)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard !data.isEmpty else { return }
+    onData(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    lease?.releaseAll()
+    guard !completed else { return }
+    completed = true
+    onComplete(error)
+  }
+}
+
 private final class PublicRouteRelay {
   private let client: NWConnection
   private let expectedPassword: String
@@ -389,7 +569,7 @@ private final class PublicRouteRelay {
   private let connector: PublicRouteProxy.Connector
   private let isLegacyTargetAuthorized: (String, UInt16) -> Bool
   private let onFinish: () -> Void
-  private let queue = DispatchQueue(label: "app.panda.ios.public-relay", qos: .userInitiated)
+  private let queue: DispatchQueue
   private var upstream: NWConnection?
   private var finished = false
   private var connected = false
@@ -402,11 +582,12 @@ private final class PublicRouteRelay {
   private var upstreamEOF = false
 
   init(
-    connection: NWConnection, password: String, resolver: @escaping PublicRouteProxy.Resolver,
+    connection: NWConnection, queue: DispatchQueue, password: String, resolver: @escaping PublicRouteProxy.Resolver,
     connector: @escaping PublicRouteProxy.Connector,
     isLegacyTargetAuthorized: @escaping (String, UInt16) -> Bool, onFinish: @escaping () -> Void
   ) {
     client = connection
+    self.queue = queue
     expectedPassword = password
     authorization = "Basic " + Data("panda:\(password)".utf8).base64EncodedString()
     self.resolver = resolver
@@ -810,7 +991,7 @@ private final class PublicRouteRelay {
       return
     }
     if fromUpstream {
-      queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+      queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
         self?.finish()
       }
     }

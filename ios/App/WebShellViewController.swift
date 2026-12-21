@@ -5,9 +5,9 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private var webView: WKWebView!
   private var proxyServer: LocalProxyServer?
   private var bootErrorLabel: UILabel?
+  private var bootRetryButton: UIButton?
   private var isFullscreen = false
-  private var processRecoveryAttempts = 0
-  private var lastProcessRecoveryAt: TimeInterval = 0
+  private var recoveryTimestamps: [TimeInterval] = []
   private let configureWebView: (WKWebViewConfiguration) -> Void
 
   init(configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }) {
@@ -43,12 +43,39 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleWillEnterForeground),
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
     startServerAndLoadWebView()
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    proxyServer?.stop()
   }
 
   override func didReceiveMemoryWarning() {
     super.didReceiveMemoryWarning()
+    proxyServer?.releaseMemory()
     webView?.evaluateJavaScript("window.dispatchEvent(new Event('panda:memory-warning'))", completionHandler: nil)
+  }
+
+  @objc func handleWillEnterForeground() {
+    guard let server = proxyServer, let webView else { return }
+    do {
+      let originChanged = try server.ensureRunning()
+      if originChanged {
+        installBootstrapScript(on: webView.configuration.userContentController, server: server)
+        loadCurrentOrigin(in: webView, server: server)
+      } else if webView.url == nil {
+        loadCurrentOrigin(in: webView, server: server)
+      }
+    } catch {
+      showBootError(error.localizedDescription)
+    }
   }
 
   private func startServerAndLoadWebView() {
@@ -85,23 +112,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     config.allowsAirPlayForMediaPlayback = true
     configureWebView(config)
 
-    let bootstrapPayload: [String: Any] = [
-      "token": server.sessionSecret,
-      "platform": platform,
-      "version": version,
-      "arch": "arm64",
-      "origin": server.origin,
-    ]
-    if let jsonData = try? JSONSerialization.data(withJSONObject: bootstrapPayload),
-       let jsonText = String(data: jsonData, encoding: .utf8)
-    {
-      let script = WKUserScript(
-        source: "window.__PANDA_NATIVE__ = \(jsonText);",
-        injectionTime: .atDocumentStart,
-        forMainFrameOnly: true
-      )
-      config.userContentController.addUserScript(script)
-    }
+    installBootstrapScript(on: config.userContentController, server: server)
 
     let wv = WKWebView(frame: view.bounds, configuration: config)
     wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -116,8 +127,37 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     view.addSubview(wv)
     self.webView = wv
 
-    if let url = URL(string: "\(server.origin)/index.html") {
-      wv.load(URLRequest(url: url))
+    loadCurrentOrigin(in: wv, server: server)
+  }
+
+  private func installBootstrapScript(on contentController: WKUserContentController, server: LocalProxyServer) {
+    let bootstrapPayload: [String: Any] = [
+      "token": server.sessionSecret,
+      "platform": server.platformName,
+      "version": server.appVersion,
+      "arch": "arm64",
+      "origin": server.origin,
+    ]
+    guard let jsonData = try? JSONSerialization.data(withJSONObject: bootstrapPayload),
+          let jsonText = String(data: jsonData, encoding: .utf8)
+    else { return }
+    let existing = contentController.userScripts.filter { !$0.source.hasPrefix("window.__PANDA_NATIVE__ = ") }
+    contentController.removeAllUserScripts()
+    for script in existing {
+      contentController.addUserScript(script)
+    }
+    let script = WKUserScript(
+      source: "window.__PANDA_NATIVE__ = \(jsonText);",
+      injectionTime: .atDocumentStart,
+      forMainFrameOnly: true
+    )
+    contentController.addUserScript(script)
+  }
+
+  private func loadCurrentOrigin(in webView: WKWebView, server: LocalProxyServer) {
+    let fragment = webView.url?.fragment.map { "#\($0)" } ?? ""
+    if let url = URL(string: "\(server.origin)/index.html\(fragment)") {
+      webView.load(URLRequest(url: url))
     }
   }
 
@@ -181,6 +221,10 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       existing.isHidden = false
       existing.text = "Panda 启动失败：\(message)"
       view.bringSubviewToFront(existing)
+      if let button = bootRetryButton {
+        button.isHidden = false
+        view.bringSubviewToFront(button)
+      }
       return
     }
     let label = UILabel()
@@ -192,31 +236,89 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     label.text = "Panda 启动失败：\(message)"
     view.addSubview(label)
     bootErrorLabel = label
+
+    var buttonConfig = UIButton.Configuration.filled()
+    buttonConfig.title = "重新加载"
+    buttonConfig.baseBackgroundColor = UIColor(red: 239.0 / 255.0, green: 234.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
+    buttonConfig.baseForegroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+    buttonConfig.cornerStyle = .medium
+    buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 22, bottom: 10, trailing: 22)
+    let button = UIButton(configuration: buttonConfig)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.addTarget(self, action: #selector(handleManualReload), for: .touchUpInside)
+    view.addSubview(button)
+    bootRetryButton = button
+
     NSLayoutConstraint.activate([
       label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      label.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
       label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
       label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+      button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      button.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 16),
     ])
+  }
+
+  private func hideBootError() {
+    bootErrorLabel?.isHidden = true
+    bootRetryButton?.isHidden = true
+  }
+
+  @objc private func handleManualReload() {
+    recoveryTimestamps.removeAll()
+    hideBootError()
+    guard let server = proxyServer, let webView else {
+      startServerAndLoadWebView()
+      return
+    }
+    do {
+      let originChanged = try server.ensureRunning()
+      if originChanged {
+        installBootstrapScript(on: webView.configuration.userContentController, server: server)
+      }
+      loadCurrentOrigin(in: webView, server: server)
+    } catch {
+      showBootError(error.localizedDescription)
+    }
   }
 
   private func recoverFromWebContentTermination(_ webView: WKWebView) {
     let now = ProcessInfo.processInfo.systemUptime
-    let isThrottled = lastProcessRecoveryAt > 0 && now - lastProcessRecoveryAt < 10
-    if processRecoveryAttempts >= 2 || isThrottled {
-      showBootError("页面进程已停止，请重新打开应用。")
+    recoveryTimestamps = recoveryTimestamps.filter { now - $0 < 60 }
+    if recoveryTimestamps.count >= 3 {
+      showBootError("页面进程多次停止，请点击重新加载。")
       return
     }
-    processRecoveryAttempts += 1
-    lastProcessRecoveryAt = now
-    bootErrorLabel?.isHidden = true
-    NSLog("Panda WebContent process terminated, reload attempt %d", processRecoveryAttempts)
-    if webView.url != nil {
-      webView.reload()
-    } else if let origin = proxyServer?.origin, let url = URL(string: "\(origin)/index.html") {
-      webView.load(URLRequest(url: url))
+    let lastAttempt = recoveryTimestamps.last ?? 0
+    recoveryTimestamps.append(now)
+    hideBootError()
+    NSLog("Panda WebContent process terminated, reload attempt %d", recoveryTimestamps.count)
+
+    let performReload = { [weak self, weak webView] in
+      guard let self, let webView else { return }
+      guard let server = self.proxyServer else {
+        self.showBootError("页面进程已停止，请点击重新加载。")
+        return
+      }
+      do {
+        let originChanged = try server.ensureRunning()
+        if originChanged {
+          self.installBootstrapScript(on: webView.configuration.userContentController, server: server)
+          self.loadCurrentOrigin(in: webView, server: server)
+        } else if webView.url != nil {
+          webView.reload()
+        } else {
+          self.loadCurrentOrigin(in: webView, server: server)
+        }
+      } catch {
+        self.showBootError(error.localizedDescription)
+      }
+    }
+
+    if lastAttempt > 0 && now - lastAttempt < 2 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: performReload)
     } else {
-      showBootError("页面进程已停止，请重新打开应用。")
+      performReload()
     }
   }
 
@@ -244,9 +346,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    processRecoveryAttempts = 0
-    lastProcessRecoveryAt = 0
-    bootErrorLabel?.isHidden = true
+    hideBootError()
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
