@@ -7,7 +7,8 @@ import { t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import type { StateAction } from '../shared/api'
 import { playbackPreferences } from './playback-preferences'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
+import { isMobilePlatform } from './device'
 
 const emptyUser: UserState = { favorites: [], history: [], searches: [], settings: { ...DEFAULT_SETTINGS } }
 const UserContext = createContext<{
@@ -89,7 +90,32 @@ export function useCatalogueRevision(id: string) {
   return revision
 }
 
+// The mobile bridge can reject with a raw WebView, HTTP or upstream error.
+// Show only app copy and keep the original errors intact for recovery logic.
+const appMessages = new Set<string>([...Object.values(extra), t.state.error, t.state.offline, t.player.error])
+
+function mobileErrorText(error: unknown) {
+  if (!navigator.onLine) return t.state.offline
+  if (!(error instanceof Error)) return extra.internalError
+  const code = 'code' in error ? error.code : undefined
+  switch (code) {
+    case 'NETWORK': return extra.networkError
+    case 'TIMEOUT': return extra.timeout
+    case 'RATE_LIMITED': return extra.rateLimited
+    case 'INVALID_INPUT': return extra.invalidInput
+    case 'NOT_FOUND': return extra.notFound
+    case 'UPSTREAM': case 'UNAVAILABLE': return t.state.error
+    case 'INVALID_RESPONSE': case 'STORAGE': return extra.internalError
+  }
+  if (error.message === extra.linesExhausted) return extra.linesUnavailable
+  if (appMessages.has(error.message)) return error.message
+  if (/timeout|timed out/i.test(error.message)) return extra.timeout
+  if (/network|offline|failed to fetch|fetch failed|load failed|ENOTFOUND|ECONN/i.test(error.message)) return extra.networkError
+  return extra.internalError
+}
+
 export function errorText(error: unknown) {
+  if (isMobilePlatform(window.panda?.app.platform)) return mobileErrorText(error)
   if (!navigator.onLine || (error instanceof Error && /offline|network.*unavailable/i.test(error.message))) return t.state.offline
   if (error instanceof Error && error.message && !/https?:|\bat\s|stack|IPC|invoke|Error:|ENOTFOUND|ECONN|fetch failed/i.test(error.message)) return error.message
   return t.state.error
@@ -147,13 +173,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
     resolveRef.current = null
     dialogActions.current?.close()
   }, [])
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      finish(false)
-      return true
-    })
-  }, [open, finish])
+  useBackHandler(open, () => finish(false))
   useEffect(() => {
     if (open || !controlsHost) return
     let active = true

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type { MediaItem } from '../src/contract/types'
+import { extra } from '../src/copy.extra'
 import { SOURCE_RULES_URL } from '../src/shared/source-rules'
 import { CustomRoutes, parseDrpyRoute, type CustomSource } from '../src/shared/custom-routes'
 import { EpisodeLoginRequiredError, type LocalSpiders } from '../src/shared/local-spiders'
@@ -106,6 +107,7 @@ function makeOfficialService(sources: CustomSource[], run: LocalSpiders['run']) 
 }
 
 function mockOfficialSources(options: {
+  year?: string
   searchDelay?: (source: CustomSource) => number
   episodes?: (source: CustomSource) => number[]
   playerDelay?: (source: CustomSource) => number
@@ -125,7 +127,7 @@ function mockOfficialSources(options: {
     if (call.action === 'detail') {
       const episodes = options.episodes?.(source) ?? [1, 2]
       return { url, text: JSON.stringify({ list: [{
-        vod_id: call.id, vod_name: show.title, vod_year: String(show.year), type_name: '电视剧',
+        vod_id: call.id, vod_name: show.title, vod_year: options.year ?? String(show.year), type_name: '电视剧',
         vod_play_from: 'official', vod_play_url: episodes.map(number => `第${number}集$ep-${number}`).join('#'),
       }] }) }
     }
@@ -320,6 +322,51 @@ describe('MobilePlaybackService regressions', () => {
       expect(playback.candidateId).toContain(`/${exact === 'same' ? 'original' : 'adaptation'}.m3u8`)
       if (exact === 'same') expect(mocks.proxyFetch.mock.calls.some(([url]) => String(url).endsWith('/adaptation.m3u8'))).toBe(false)
     }
+  })
+
+  it('retries a temporary DRPY failure on the same flag and lets later episodes use a cooled uploaded script', async () => {
+    const played: string[] = []
+    let searches = 0
+    const spiders: LocalSpiders = { async run(_source, call) {
+      const url = new URL('https://site.example.org/')
+      if (call.action === 'search' && ++searches === 1) throw Error('timeout')
+      if (call.action === 'player') {
+        played.push(call.id)
+        return { url, text: JSON.stringify({ url: 'https://media.example.org/' + call.id + '.mp4', parse: 0 }) }
+      }
+      return { url, text: JSON.stringify({ list: [{ vod_id: 'one', vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+        vod_play_from: '快$$$稳', vod_play_url: '第1集$fast1#第2集$fast2#第3集$fast3$$$第1集$slow1#第2集$slow2' }] }) }
+    } }
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') }, spiders)
+    const { routes: [route] } = await routes.add('DRPY', JSON.stringify({ sites: [
+      { key: 'local', name: '本站', type: 3, api: 'assets://panda/drpy.js' },
+    ] }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    let interrupted = true
+    stubFetch(async url => {
+      if (url.includes('fast1')) return new Response(null, { status: 404 })
+      if (url.includes('slow2') && interrupted) {
+        interrupted = false
+        return new Response(null, { status: 503 })
+      }
+      return new Response(mp4Bytes)
+    })
+    const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+    const first = await service.playback(show.id, 1)
+    expect(first.drpy).toBe(true)
+    expect(searches).toBe(2)
+    const prefetched = await service.playback(show.id, 2)
+    expect(prefetched.lineKey).not.toBe(first.lineKey)
+    await service.confirmPlayback(show.id, 1, first.lineKey!)
+    const next = await service.playback(show.id, 2)
+    expect(next.lineKey).toBe(first.lineKey)
+    expect(played).toEqual(['fast1', 'slow1', 'fast2', 'slow2', 'slow2'])
+    await expect(service.prepareSwitch(show.id, 2, { quality: '1080P', retry: true, failure: 'stall',
+      failedCandidates: [next.candidateId!, prefetched.candidateId!] })).rejects.toThrow(extra.linesExhausted)
+    expect((await service.health(show.id)).globals[0]?.cooled).toBe(true)
+    expect((await service.playback(show.id, 3)).lineKey).not.toBe(first.lineKey)
+    expect(played.at(-1)).toBe('fast3')
   })
 
   it.each([false, true])('skips mirrors only for the episode requiring site login (other site: %s)', async fallback => {
@@ -592,6 +639,21 @@ describe('MobilePlaybackService regressions', () => {
     expect((await service.playbackFrom(show.id, 3, 'mixed')).url).toContain('3.mp4')
   })
 
+  it('checks episode evidence after loading the full record and keeps a cross-category source selectable', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      const api = new URL(url)
+      const series = { vod_id: 1, vod_name: show.title, vod_year: show.year, type_name: url.includes('mixed.example') ? '日韩动漫' : '电视剧' }
+      const list = api.searchParams.get('ids') === '1'
+        ? [{ ...series, vod_play_from: 'main', vod_play_url: '第01集$https://media.example.org/one.m3u8#第02集$https://media.example.org/two.m3u8' }]
+        : [series, { ...series, vod_id: 2, type_name: '动作片', vod_play_url: '正片$https://media.example.org/film.m3u8' }]
+      return { status: 200, url, headers: {}, text: JSON.stringify({ list }) }
+    })
+    const service = makeService()
+    expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    expect((await service.sources(show.id, 2)).list.map(entry => entry.key).sort()).toEqual(['mixed', 'num'])
+  })
+
   it('retains exact-year TVBox sources with missing or genre-only type metadata', async () => {
     const types: Record<string, string> = { Missing: '', Genre: '古装,剧情', Verified: '国产/剧集' }
     const service = await makeJarService(Object.keys(types).map(name => ({ key: name, name, api: 'csp_' + name })), async source => ({
@@ -680,9 +742,10 @@ describe('MobilePlaybackService regressions', () => {
       expect(extended.list).toHaveLength(4)
       expect(extended.current).toBe(second.key)
       expect((await service.sources(show.id, 2)).list.find(choice => choice.name === second.name)?.key).toBe(second.key)
-      await service.playbackFrom(show.id, 2, second.key)
+      await service.playback(show.id, 2)
       expect((await service.sources(show.id, 2)).current).toBe(second.key)
       expect(played).toEqual([{ flag: 'first', id: 'opaque-1' }, { flag: 'second', id: 'opaque-1' }, { flag: 'second', id: 'opaque-2' }])
+      expect((await service.sources(show.id, 2)).manual).toBe(true)
     } finally {
       await vi.advanceTimersByTimeAsync(4_000)
       vi.useRealTimers()
@@ -1133,6 +1196,7 @@ describe('MobilePlaybackService regressions', () => {
       const players: string[] = []
       const run = mockOfficialSources({
         searchDelay: () => 6_300,
+        year: offline ? '' : String(show.year),
         onPlayer: (_source, id) => players.push(id),
       })
       mocks.proxyFetch.mockImplementation(async (url: string) => {
@@ -1164,7 +1228,7 @@ describe('MobilePlaybackService regressions', () => {
       expect(media).toEqual([])
       await vi.advanceTimersByTimeAsync(700)
       await pending
-      expect(played?.sourceKey).toBe(official.key)
+      expect(played).toMatchObject({ sourceKey: official.key, builtinDrpy: true, builtIn: false })
       expect(decodeURIComponent(played!.url)).toContain('ikanpp-official-ep-1.mp4')
       expect(media).toEqual(['https://media.example.org/ikanpp-official-ep-1.mp4'])
       expect((await service.sources(show.id, 1)).list[0]?.key).toBe(official.key)
@@ -1288,7 +1352,7 @@ describe('MobilePlaybackService regressions', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('cools built-in DRPY after a media probe failure and skips it for the next automatic episode', async () => {
+  it.each([1, 2])('rechecks built-in DRPY for episode %i after a transient failure and a cached fallback', async episode => {
     vi.useFakeTimers()
     try {
       const official = officialDrpySource('ikanpp-official', 512)
@@ -1308,7 +1372,7 @@ describe('MobilePlaybackService regressions', () => {
       stubFetch(async url => {
         const target = new URL(url).searchParams.get('u')!
         media.push(target)
-        return target.includes('official-') ? new Response('', { status: 404 }) : new Response(mp4Bytes)
+        return media.length === 1 && target.includes('official-') ? new Response('', { status: 404 }) : new Response(mp4Bytes)
       })
       const service = makeOfficialService([official], run)
       const firstPending = service.playback(show.id, 1)
@@ -1318,12 +1382,12 @@ describe('MobilePlaybackService regressions', () => {
       expect((await service.health(show.id)).globals.find(row => row.sourceKey === official.key)?.cooled).toBe(true)
       expect(players).toEqual(['ep-1'])
       const triedBefore = media.length
-      const secondPending = service.playback(show.id, 2)
+      const secondPending = service.playback(show.id, episode)
       await vi.advanceTimersByTimeAsync(500)
       const second = await secondPending
-      expect(second.sourceKey).toBe('mixed')
-      expect(players).toEqual(['ep-1'])
-      expect(media.slice(triedBefore)).toEqual(['https://media.example.org/mixed-2.mp4'])
+      expect(second.sourceKey).toBe(official.key)
+      expect(players).toEqual(['ep-1', 'ep-' + episode])
+      expect(media.slice(triedBefore)).toEqual(['https://media.example.org/official-ep-' + episode + '.mp4'])
     } finally { vi.useRealTimers() }
   })
 
@@ -1353,7 +1417,7 @@ describe('MobilePlaybackService regressions', () => {
       const service = makeOfficialService([official], run)
       let settled = false
       const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
-      await vi.advanceTimersByTimeAsync(8_800)
+      await vi.advanceTimersByTimeAsync(11_800)
       expect(settled).toBe(false)
       expect(media).toEqual([])
       await vi.advanceTimersByTimeAsync(400)
@@ -1388,7 +1452,7 @@ describe('MobilePlaybackService regressions', () => {
       const service = makeOfficialService([official], run)
       let settled = false
       const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
-      await vi.advanceTimersByTimeAsync(5_800)
+      await vi.advanceTimersByTimeAsync(9_800)
       expect(settled).toBe(false)
       await vi.advanceTimersByTimeAsync(400)
       const playback = await pending
@@ -1526,8 +1590,23 @@ describe('MobilePlaybackService regressions', () => {
       const manualPending = service.playbackFrom(show.id, 1, official.key)
       await vi.advanceTimersByTimeAsync(500)
       const manual = await manualPending
-      expect(manual.sourceKey).toBe(official.key)
+      expect(manual).toMatchObject({ sourceKey: official.key, builtinDrpy: true })
       expect(players).toEqual(['ep-1', 'ep-1'])
+      await service.playbackFrom(show.id, 1, 'mixed')
+      const next = await service.playback(show.id, 2)
+      expect(next.sourceKey).toBe('mixed')
+      expect((await service.retryPlayback(show.id, 2)).sourceKey).toBe('mixed')
+      await expect(service.prepareSwitch(show.id, 2, {
+        quality: '1080P', retry: true, failedCandidates: [next.candidateId!],
+      })).rejects.toThrow('当前找到的线路都未能播放')
+      expect(players).toEqual(['ep-1', 'ep-1'])
+      const automatic = service.prepareSwitch(show.id, 2, { quality: '1080P', automatic: true })
+      await vi.advanceTimersByTimeAsync(500)
+      const reset = await automatic
+      expect(reset.sourceKey).toBe(official.key)
+      expect((await service.sources(show.id, 2)).manual).toBe(true)
+      expect(await service.acceptSwitch(show.id, 2, reset.selectionId)).toBe(true)
+      expect((await service.sources(show.id, 2)).manual).toBeFalsy()
     } finally { vi.useRealTimers() }
   })
 })

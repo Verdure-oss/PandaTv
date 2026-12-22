@@ -871,6 +871,30 @@ class TvBoxCoreTest {
     }
 
     @Test
+    fun `DRPY upload preserves the complete changzhang example for the TV runtime`() {
+        val document = TvBoxConfigParser.parseDrpyDocument(drpyResource("changzhang.json"))
+        val site = TvBoxConfigParser.parseDrpy(document.canonicalJson).sites.single()
+        assertEquals("厂长资源", document.name)
+        assertEquals("changzhang", site.key)
+        assertTrue(site.isJavaScript() && site.searchable && site.quickSearch)
+        assertEquals(drpyResource("changzhang.js").replace("\r\n", "\n"), Json.parseObject(site.ext)["script"])
+    }
+
+    @Test
+    fun `raw JS examples load as one playable TVBox site after storage`() {
+        for ((file, name) in listOf("ikanpp.js" to "爱看（官方）", "changzhang.js" to "厂长资源")) {
+            val script = drpyResource(file)
+            val document = TvBoxConfigParser.parseDrpyScript(script, "我的线路")
+            val config = (TvBoxConfigParser.parseJsonText(document.canonicalJson, "") as ParsedTvBoxPayload.SingleConfig).config
+            val site = config.sites.single()
+            assertEquals(name, site.name)
+            assertEquals(BUNDLED_DRPY_JS_API, site.api)
+            assertTrue(site.searchable && site.quickSearch && site.isJavaScript())
+            assertEquals(script, Json.parseObject(site.ext)["script"])
+        }
+    }
+
+    @Test
     fun `parseDrpy rejects jar cms arbitrary assets and unsafe script urls`() {
         val rejected = listOf(
             "[]",

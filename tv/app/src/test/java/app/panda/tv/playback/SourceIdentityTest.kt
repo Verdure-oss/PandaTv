@@ -43,6 +43,29 @@ class SourceIdentityTest {
 
     private fun raw(area: String?) = RawVod("2", "三体第一季", "2023–", "欧美剧", null, null, area)
 
+    @Test fun `a cross-category series needs numbered episodes after catalogue detail resolution`() = runBlocking {
+        val series = item.copy(title = "假面骑士V3", year = 1973, region = "日本")
+        val raw = RawVod("1", series.title, "1973", "日韩动漫", "ffm3u8", null, "日本")
+        val match = requireNotNull(PlaybackMatchers.matchTvBoxTitleLoose(series, raw))
+        assertTrue(match.weak && match.requiresEpisodes)
+        for (bad in listOf(raw.copy(vodYear = "1974"), raw.copy(vodArea = "美国"), raw.copy(vodName = "假面骑士V3对毒蝎帮怪人"),
+            raw.copy(vodName = "剧场版 假面骑士V3"), raw.copy(vodName = "假面骑士V3 第二季"), raw.copy(typeName = "预告"),
+            raw.copy(vodName = "假面骑士V3 花絮"), raw.copy(typeName = "里番动漫"))) {
+            assertNull(PlaybackMatchers.matchTvBoxTitleLoose(series, bad))
+        }
+        val summary = mapOf("vod_id" to 1, "vod_name" to series.title, "vod_year" to "1973", "vod_area" to "日本", "type_name" to "日韩动漫")
+        val fetcher = CatalogueFetcher { url, _ ->
+            val list = if (url.contains("ids=1")) {
+                val episodes = (1..52).joinToString("#") { "第${it.toString().padStart(2, '0')}集\$https://media.example.org/$it.m3u8" }
+                listOf(summary + mapOf("vod_play_from" to "ffm3u8", "vod_play_url" to episodes))
+            } else listOf(summary, summary + mapOf("vod_id" to 2, "type_name" to "电影", "vod_play_url" to "正片\$https://media.example.org/film.mp4"))
+            Json.stringify(mapOf("pagecount" to 1, "list" to list))
+        }
+        val service = PlaybackService({ admissionRules(listOf("a")) }, WarmMediaCache(), fetcher)
+        assertEquals(52, service.availability(series).episodes)
+        assertEquals(1, service.sources(series, 52).list.size)
+    }
+
     @Test fun `production country conflicts exclude another adaptation despite a matching title and misreported year`() {
         assertNull(PlaybackMatchers.matchRecord(item, raw("美国")))
         assertNull(PlaybackMatchers.matchRecord(item, raw("美国").copy(vodYear = "2024")))

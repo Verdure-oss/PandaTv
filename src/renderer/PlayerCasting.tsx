@@ -8,7 +8,7 @@ import { clock } from '../contract/rules'
 import { SEEK_STEP_SECONDS } from '../contract/constants'
 import { extra } from '../copy.extra'
 import { Icon } from './components'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
 
 type Dlna = Extract<MobileCast, { kind: 'dlna' }>
 type AirPlay = Extract<MobileCast, { kind: 'airplay' }>
@@ -28,13 +28,7 @@ function CastDialog({ open, onOpenChange, busy, enabled, active, container, chil
   open: boolean; onOpenChange(value: boolean): void; busy?: boolean; enabled: boolean; active?: boolean
   container: HTMLElement | null | undefined; children: ReactNode
 }) {
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      if (!busy) onOpenChange(false)
-      return true
-    })
-  }, [open, busy, onOpenChange])
+  useBackHandler(open, () => { if (!busy) onOpenChange(false) })
 
   return <Dialog.Root open={open} onOpenChange={value => { if (!busy) onOpenChange(value) }}>
     <Dialog.Trigger className="icon-btn icon-btn--lg player__cast" aria-label={extra.cast} disabled={!enabled} data-active={active ? '' : undefined}>
@@ -259,10 +253,12 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
           <button className="btn btn--primary" type="button" disabled={Boolean(operation)} onClick={() => void control('stop')}>{extra.castStop}</button>
         </div>
       </> : <>
-        <Dialog.Description className="dialog__desc">{extra.castNetwork}</Dialog.Description>
         {operation === 'discover' && <CastProgress>{extra.castSearching}</CastProgress>}
         {operation === 'start' && <CastProgress>{extra.castConnecting}</CastProgress>}
-        {!operation && !failure && !devices.length && <p className="dialog__desc" role="status">{extra.castNoDevices}</p>}
+        {!operation && !failure && !devices.length && <>
+          <p role="status">{extra.castNoDevices}</p>
+          <Dialog.Description className="dialog__desc">{extra.castNetwork}</Dialog.Description>
+        </>}
         {devices.length > 0 && <div className="cast-dialog__devices">{devices.map(device => <button key={device.id} className="btn" type="button" disabled={Boolean(operation) || !enabled} onClick={() => void connect(device.id)}><Icon name="tv" /><span>{device.name}</span></button>)}</div>}
         <div className="dialog__actions"><button className="btn" type="button" disabled={Boolean(operation)} onClick={() => void discover()}>{extra.castScanAgain}</button></div>
       </>}

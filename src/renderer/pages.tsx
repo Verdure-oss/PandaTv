@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
 import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
@@ -10,16 +10,17 @@ import { extra } from '../copy.extra'
 import { useFullscreenLayout } from './fullscreen-layout'
 import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
+import { MobilePlayerPicker } from './MobilePlayerPicker'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
-import { back, go, registerBackHandler, useRoute } from './router'
+import { back, dismissBackLayer, go, useBackHandler, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
-import { useDeviceLayout, type FormFactor } from './device'
+import { isMobilePlatform, useDeviceLayout, type FormFactor } from './device'
 import { RouteSettings } from './RouteSettings'
 import { AboutNotices } from './AboutNotices'
 
-const WatchPlayer = lazy(() => import('./Player'))
+const WatchPlayer = memo(lazy(() => import('./Player')))
 
 /** How long a detail page is looked at before its episode is prepared. */
 const DWELL_MS = 1200
@@ -38,17 +39,32 @@ function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?:
       if (items.length < 2) return
       setSelectedId(items[(index + delta + items.length) % items.length].id)
     }
-    const carousel = <section className="m-hero" data-paused={dataAttr(paused)}
+    const release = (hero: HTMLElement) => {
+      delete hero.dataset.paused
+      hero.style.removeProperty('transform')
+      touchStart.current = null
+    }
+    const carousel = <section className="m-hero" data-paged={dataAttr(items.length > 1)}
       onTouchStart={event => {
         const touch = event.touches[0]
         touchStart.current = event.touches.length === 1 && touch ? { x: touch.clientX, y: touch.clientY } : null
-        setPaused(true)
+        // Pausing the progress bar shouldn't render the carousel on every touch.
+        event.currentTarget.dataset.paused = ''
       }}
-      onTouchCancel={() => { touchStart.current = null; setPaused(false) }}
-      onTouchEnd={event => {
-        setPaused(false)
+      onTouchMove={event => {
         const start = touchStart.current
-        touchStart.current = null
+        const touch = event.touches[0]
+        if (!start || !touch || items.length < 2) return
+        const dx = touch.clientX - start.x
+        if (Math.abs(dx) <= Math.abs(touch.clientY - start.y)) return
+        // Only move the card layer. Vertical swipes stay with the native scroller.
+        const offset = Math.max(-14, Math.min(14, dx * 0.14))
+        event.currentTarget.style.transform = `translateX(${offset}px)`
+      }}
+      onTouchCancel={event => release(event.currentTarget)}
+      onTouchEnd={event => {
+        const start = touchStart.current
+        release(event.currentTarget)
         const end = event.changedTouches[0]
         if (!start || !end) return
         const dx = end.clientX - start.x
@@ -64,10 +80,11 @@ function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?:
             {item.tagline && <span className="m-hero__tag">{item.tagline}</span>}
           </div>
         </div>
+        <span className="m-hero__play" aria-hidden="true"><Icon name="play" /></span>
       </a>
       {items.length > 1 && <div className="m-hero__dots" role="group" aria-label={t.nav.home}>
         {items.map((entry, i) => <button key={entry.id} type="button" className="m-hero__dot" aria-label={entry.title} aria-current={index === i || undefined} data-active={dataAttr(index === i)} onClick={() => setSelectedId(entry.id)}>
-          <i className="hero__timer" onAnimationEnd={event => { if (index === i && !paused && event.animationName === 'mobile-hero-timer') step(1) }} />
+          <i className="hero__timer" onAnimationEnd={event => { if (index === i && !touchStart.current && event.animationName === 'mobile-hero-timer') step(1) }} />
         </button>)}
       </div>}
     </section>
@@ -151,11 +168,22 @@ function ContinueShelf({ history }: { history: HistoryEntry[] }) {
   return <Shelf title={t.home.continue} wide more="/me/history">{visible.map(entry => <ContinueCard item={byId.get(entry.id)!} history={entry} key={entry.id} />)}</Shelf>
 }
 
-export function HomePage() {
+export const HomePage = memo(function HomePage() {
   const result = useRemote(() => window.panda.data.home(), [])
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
   const mobile = formFactor !== 'desktop'
+  // Only reserve a board for the carousel while the sidebar is visible.
+  const [showSidebar, setShowSidebar] = useState(false)
+  useLayoutEffect(() => {
+    // Legacy WebViews use a single-column hero in the mobile fallback stylesheet.
+    if (formFactor !== 'tablet' || !CSS.supports('padding', 'max(1px, 2px)')) return
+    const wide = window.matchMedia('(min-width: 901px) and (orientation: landscape)')
+    const update = () => setShowSidebar(wide.matches)
+    update()
+    wide.addEventListener('change', update)
+    return () => wide.removeEventListener('change', update)
+  }, [formFactor])
   // `home()` answers with what it has: the feed of the last read, or the top of a first read.
   // The feed read behind it, and the shelves that follow, arrive here.
   const [newer, setNewer] = useState<HomeFeed>()
@@ -170,7 +198,7 @@ export function HomePage() {
   const hasShelf = data.shelves.some(shelf => shelf.kind !== 'continue' || continuing(state.history).length > 0)
   if (!data.hero.length && !hasShelf) return <main className="page"><EmptyState text={t.channel.empty} /></main>
   const heroIds = new Set(hero.map(entry => entry.id))
-  const sideBoard: RankBoard | undefined = formFactor === 'tablet'
+  const sideBoard: RankBoard | undefined = formFactor === 'tablet' && showSidebar && hero.length > 0
     ? (() => {
       const rank = data.shelves.find(shelf => shelf.kind === 'rank')
       if (rank?.kind === 'rank') {
@@ -202,7 +230,7 @@ export function HomePage() {
       return shelf.items.length > 0 && <Shelf key={shelf.id} title={shelf.title} more={shelf.more} wide={shelf.kind === 'wide'}>{shelf.items.map(item => <MediaCard item={item} wide={shelf.kind === 'wide'} key={item.id} />)}</Shelf>
     })}
   </main>
-}
+})
 
 function FilterRow({ name, values, selected, onChange, formFactor }: {
   name: 'genre' | 'region' | 'year'; values: string[]; selected?: string; onChange: (value: string) => void; formFactor: FormFactor
@@ -389,6 +417,8 @@ export function ChannelPage({ type, params }: { type: MediaType; params: URLSear
 
 function Synopsis({ text, mobileItem }: { text: string; mobileItem?: Detail }) {
   const ref = useRef<HTMLParagraphElement>(null)
+  const summary = useRef<HTMLDivElement>(null)
+  const previousHeight = useRef<number | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [overflow, setOverflow] = useState(false)
   useLayoutEffect(() => {
@@ -402,12 +432,29 @@ function Synopsis({ text, mobileItem }: { text: string; mobileItem?: Detail }) {
     return () => observer.disconnect()
   }, [text, expanded])
   const paragraph = <p className="detail__synopsis" ref={ref} data-clamped={dataAttr(!expanded)}>{text}</p>
-  const toggle = () => setExpanded(value => !value)
+  useLayoutEffect(() => {
+    const element = summary.current
+    const from = previousHeight.current
+    previousHeight.current = null
+    if (!element || from === null || !element.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const to = element.getBoundingClientRect().height
+    if (Math.abs(to - from) < 1) return
+    const style = getComputedStyle(element)
+    const animation = element.animate([{ height: from + 'px' }, { height: to + 'px' }], {
+      duration: parseFloat(style.getPropertyValue('--dur-3')),
+      easing: style.getPropertyValue('--ease-out').trim(),
+    })
+    return () => animation.cancel()
+  }, [expanded, text])
+  const toggle = () => {
+    previousHeight.current = summary.current?.getBoundingClientRect().height ?? null
+    setExpanded(value => !value)
+  }
   if (!mobileItem) return <>{paragraph}{overflow && <button className="text-btn detail__more" onClick={toggle}>{expanded ? t.action.collapse : t.action.expand}</button>}</>
   const { directors, cast } = mobileItem
   const hasCredits = Boolean(directors?.length || cast?.length)
   if (!hasCredits && !text) return null
-  return <div className="watch-summary">
+  return <div className="watch-summary" ref={summary}>
     <div className="watch-summary__intro">
       {text ? paragraph : <span>{t.detail.cast}</span>}
       {(overflow || hasCredits) && <button type="button" className="watch-summary__toggle" aria-expanded={expanded} onClick={toggle}
@@ -476,20 +523,14 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
     }
   }, [startFullscreen, notify])
 
-  useEffect(() => {
-    if (!fullscreen) return
-    setEpisodesOpen(false)
-    return registerBackHandler(() => { exitFullscreen(); return true })
-  }, [fullscreen, exitFullscreen])
+  useBackHandler(fullscreen, exitFullscreen)
+  useLayoutEffect(() => { if (fullscreen) setEpisodesOpen(false) }, [fullscreen])
 
   const closeEpisodes = useCallback(() => {
     setEpisodesOpen(false)
     requestAnimationFrame(() => episodesButton.current?.focus({ preventScroll: true }))
   }, [])
-  useEffect(() => {
-    if (!episodesOpen) return
-    return registerBackHandler(() => { closeEpisodes(); return true })
-  }, [episodesOpen, closeEpisodes])
+  useBackHandler(episodesOpen && !fullscreen, closeEpisodes)
 
   useEffect(() => {
     if (initialEpisode > 0) {
@@ -510,6 +551,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
   const historyEpisode = history && (availability.data ? episodeToPlay(availability.data, history.episode, history.episodeKey) : history.episode)
   const activeEpisode = currentEpisode ?? historyEpisode ?? 1
   const leaveLoading = () => {
+    if (dismissBackLayer()) return
     if (fullscreen) exitFullscreen()
     else back('/')
   }
@@ -518,7 +560,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
     <div className="mobile-watch__stage">
       <MediaImage src={item?.backdrop ?? item?.poster} className="mobile-watch__ambient" />
       <div className="mobile-watch__player">
-        <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
+        <Suspense fallback={<div className="player" data-embedded="" data-mini={dataAttr(!fullscreenView)} aria-busy="true" data-waiting="">
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen ? t.player.exitFullscreen : t.action.back} onClick={leaveLoading} /></header>
           <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
         </div>}>
@@ -529,7 +571,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             embedded
             fullscreenLayout={fullscreenView}
             manualSelection={selected.manual}
-            onEpisodeChange={ep => setCurrentEpisode(ep)}
+            onEpisodeChange={setCurrentEpisode}
             onSelectEpisode={selectEpisode}
           />
         </Suspense>
@@ -672,6 +714,7 @@ export function SearchPage({ query }: { query: string }) {
   const rows = (result.data?.items ?? []).filter(item => !type || item.type === type)
   const best = rows[0]
   const warning = result.error && best ? errorText(result.error) : result.data?.warning?.message
+  const warningText = formFactor === 'desktop' ? `${extra.partialSearch} · ${warning}` : extra.partialSearch
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
   const cards = exact ? rows.slice(1) : rows
   return <main className="page">
@@ -680,7 +723,7 @@ export function SearchPage({ query }: { query: string }) {
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
     {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
-      <span className="setrow__label">{result.loading ? extra.loading : `${extra.partialSearch} · ${warning}`}</span>
+      <span className="setrow__label">{result.loading ? extra.loading : warningText}</span>
       <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
     </div>}
     {!best ? result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
@@ -706,6 +749,7 @@ export function LibraryPage({ historyTab }: { historyTab: boolean }) {
 }
 
 function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string }) {
+  const mobile = isMobilePlatform(window.panda?.app.platform)
   const { dispatch } = useUser()
   const notify = useNotify()
   const removeFavorite = async (id: string) => {
@@ -739,7 +783,9 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
       if (position === undefined) return null
       const index = position + 1
       return <div className="setrow" key={failure.id}>
-        <span className="setrow__label">{fmt(extra.libraryItem, { index })} · {failureText(failure.code)}</span>
+        <span className="setrow__label">{fmt(extra.libraryItem, { index })}
+          {mobile ? <span className="setrow__value">{failureText(failure.code)}</span> : ` · ${failureText(failure.code)}`}
+        </span>
         <div className="setrow__side">
           <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
           {historyTab ? <HistoryRemoveButton history={history[position]} label={fmt(extra.removeLibraryItem, { index })} />
@@ -752,8 +798,44 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
   </>
 }
 
-export function SettingsPage({ tablet }: { tablet: boolean }) {
+// Version and download progress updates shouldn't rebuild the playback menus.
+const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: boolean }) {
   const { state, dispatch } = useUser()
+  const notify = useNotify()
+  const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
+  const { quality, speed } = state.settings
+  const Choice = mobile && typeof PointerEvent !== 'undefined' ? MobilePlayerPicker : SelectMenu
+  return <section className="setgroup">
+    <h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
+    {(['autoNext', 'skipIntro', 'danmuEnabled'] as const).map(key => {
+      const label = key === 'danmuEnabled' ? extra.danmuDefaultEnabled : t.settings[key]
+      const checked = key === 'danmuEnabled' ? (state.settings[key] ?? DEFAULT_DANMU.enabled) : state.settings[key]
+      return <div className="setrow" key={key}>
+        <span className="setrow__label">{label}</span>
+        {mobile
+          ? <button type="button" role="switch" className="switch" aria-label={label} aria-checked={checked}
+            data-checked={dataAttr(checked)} onClick={() => change({ [key]: !checked })}><span className="switch__thumb" /></button>
+          : <Switch.Root className="switch" checked={checked} onCheckedChange={value => change({ [key]: value })} aria-label={label}><Switch.Thumb className="switch__thumb" /></Switch.Root>}
+      </div>
+    })}
+    <div className="setrow">
+      <span className="setrow__label">{t.settings.quality}</span>
+      <Choice anchored className="select" label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={quality} onChange={quality => change({ quality })}>
+        <span>{quality}</span><Icon name="chevron-down" size="sm" />
+      </Choice>
+    </div>
+    <div className="setrow">
+      <span className="setrow__label">{t.settings.speed}</span>
+      <Choice anchored className="select" label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={speed} onChange={speed => change({ speed })}>
+        <span>{speedLabel(speed)}</span><Icon name="chevron-down" size="sm" />
+      </Choice>
+    </div>
+    <RouteSettings />
+  </section>
+})
+
+export const SettingsPage = memo(function SettingsPage({ tablet }: { tablet: boolean }) {
+  const { dispatch } = useUser()
   const confirm = useConfirm()
   const notify = useNotify()
   const info = useRemote(() => window.panda.app.info(), [])
@@ -765,7 +847,6 @@ export function SettingsPage({ tablet }: { tablet: boolean }) {
   useEffect(() => window.panda.app.onUpdateProgress(({ transferred, total }) => {
     setDownloadPercent(total > 0 ? Math.min(100, Math.floor((transferred / total) * 100)) : undefined)
   }), [])
-  const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
   const clear = async (what: 'history' | 'search') => {
     if (!await confirm({ title: what === 'history' ? t.me.clearHistoryTitle : t.settings.clearSearchesTitle, confirm: t.action.clear, danger: true })) return
     try { await dispatch({ type: what === 'history' ? 'history:clear' : 'search:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
@@ -845,14 +926,18 @@ export function SettingsPage({ tablet }: { tablet: boolean }) {
   return <main className="page settings">
     {!tablet && <header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header>}
     <div className="settings__body">
-    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
-      {(['autoNext', 'skipIntro'] as const).map(key => <div className="setrow" key={key}><span className="setrow__label">{t.settings[key]}</span><Switch.Root className="switch" checked={state.settings[key]} onCheckedChange={value => change({ [key]: value })} aria-label={t.settings[key]}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>)}
-      <div className="setrow"><span className="setrow__label">{extra.danmuDefaultEnabled}</span><Switch.Root className="switch" checked={state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled} onCheckedChange={value => change({ danmuEnabled: value })} aria-label={extra.danmuDefaultEnabled}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>
-      <div className="setrow"><span className="setrow__label">{t.settings.quality}</span><SelectMenu label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={state.settings.quality} onChange={quality => change({ quality })}><span>{state.settings.quality}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
-      <div className="setrow"><span className="setrow__label">{t.settings.speed}</span><SelectMenu label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={state.settings.speed} onChange={speed => change({ speed })}><span>{speedLabel(state.settings.speed)}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
-      <RouteSettings />
+    <PlaybackSettings mobile={mobile} />
+    <section className="setgroup">
+      <h2 className="setgroup__label">{mobile && <Icon name="history" size="sm" />}{t.settings.data}</h2>
+      <div className="setrow">
+        <span className="setrow__label">{mobile ? extra.watchHistory : t.settings.clearHistory}</span>
+        <button className="btn btn--sm" aria-label={mobile ? t.settings.clearHistory : undefined} onClick={() => void clear('history')}>{t.action.clear}</button>
+      </div>
+      <div className="setrow">
+        <span className="setrow__label">{mobile ? extra.searchHistory : t.settings.clearSearches}</span>
+        <button className="btn btn--sm" aria-label={mobile ? t.settings.clearSearches : undefined} onClick={() => void clear('search')}>{t.action.clear}</button>
+      </div>
     </section>
-    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="history" size="sm" />}{t.settings.data}</h2><div className="setrow"><span className="setrow__label">{t.settings.clearHistory}</span><button className="btn btn--sm" onClick={() => void clear('history')}>{t.action.clear}</button></div><div className="setrow"><span className="setrow__label">{t.settings.clearSearches}</span><button className="btn btn--sm" onClick={() => void clear('search')}>{t.action.clear}</button></div></section>
     <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="info" size="sm" />}{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading || installing} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
       <div role="status">{update && <div className="setrow setrow--update">
         <div className="setrow__info">
@@ -869,4 +954,4 @@ export function SettingsPage({ tablet }: { tablet: boolean }) {
       <AboutNotices />
     </section>
   </div></main>
-}
+})

@@ -43,7 +43,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+    view.backgroundColor = UIColor(red: 11.0 / 255.0, green: 12.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleWillEnterForeground),
@@ -101,7 +101,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     do {
       _ = try server.start()
     } catch {
-      showBootError(error.localizedDescription)
+      showBootError()
       return
     }
     self.proxyServer = server
@@ -218,10 +218,10 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     }
   }
 
-  private func showBootError(_ message: String) {
+  private func showBootError(_ message: String = "Panda 启动失败") {
     if let existing = bootErrorLabel {
       existing.isHidden = false
-      existing.text = "Panda 启动失败：\(message)"
+      existing.text = message
       view.bringSubviewToFront(existing)
       if let button = bootRetryButton {
         button.isHidden = false
@@ -231,18 +231,18 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     }
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.textColor = UIColor(red: 239.0 / 255.0, green: 234.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
+    label.textColor = UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
     label.font = .systemFont(ofSize: 15)
     label.numberOfLines = 0
     label.textAlignment = .center
-    label.text = "Panda 启动失败：\(message)"
+    label.text = message
     view.addSubview(label)
     bootErrorLabel = label
 
     var buttonConfig = UIButton.Configuration.filled()
     buttonConfig.title = "重新加载"
-    buttonConfig.baseBackgroundColor = UIColor(red: 239.0 / 255.0, green: 234.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
-    buttonConfig.baseForegroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+    buttonConfig.baseBackgroundColor = UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
+    buttonConfig.baseForegroundColor = UIColor(red: 11.0 / 255.0, green: 12.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
     buttonConfig.cornerStyle = .medium
     buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 22, bottom: 10, trailing: 22)
     let button = UIButton(configuration: buttonConfig)
@@ -341,11 +341,11 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+    if (error as NSError).code != NSURLErrorCancelled { showBootError() }
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+    if (error as NSError).code != NSURLErrorCancelled { showBootError() }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

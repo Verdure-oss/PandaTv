@@ -1,11 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import license from '../../LICENSE?raw'
 import sourceNotice from '../../resources/third-party-sources.txt?raw'
 import { t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import { isMobilePlatform } from './device'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
 import { errorText, useRemote } from './state'
 
 const licenseFiles = import.meta.glob<string>('../../resources/licenses/*/*', { query: '?raw', import: 'default' })
@@ -54,10 +54,7 @@ async function loadNotices() {
 
 function AboutDocument({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => { setOpen(false); return true })
-  }, [open])
+  useBackHandler(open, () => setOpen(false))
 
   return <Dialog.Root open={open} onOpenChange={setOpen}>
     <div className="setrow">
@@ -89,7 +86,7 @@ function ThirdPartyNotices() {
   </details>)
 }
 
-export function AboutNotices() {
+export const AboutNotices = memo(function AboutNotices() {
   return <>
     <AboutDocument title={extra.openSourceLicenses}>
       <pre>{license.trim()}</pre>
@@ -100,4 +97,4 @@ export function AboutNotices() {
       {sourceNotice.trim().split(/\r?\n\r?\n/).map(paragraph => <p key={paragraph}>{paragraph}</p>)}
     </AboutDocument>
   </>
-}
+})

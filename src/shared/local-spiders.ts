@@ -5,6 +5,12 @@ import { extra } from '../copy.extra'
 // A cold JS site may initialize, search, then fetch multiple pages of episodes.
 export const JS_PLUGIN_CATALOGUE_TIMEOUT_MS = 20_000
 
+export function drpyCatalogueError(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return
+  if (error.message.includes('站点请求失败（HTTP 403）')) return extra.drpyAccessDenied
+  if (error.message.includes('drpy 二级没有返回影片信息')) return extra.drpyMissingDetail
+}
+
 export class EpisodeLoginRequiredError extends Error {
   constructor() { super(extra.episodeLoginRequired) }
 }

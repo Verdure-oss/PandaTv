@@ -7,6 +7,7 @@ import { CustomRoutes, parseRoute, type RouteRead } from '../src/shared/custom-r
 import { DrpyRoutes } from '../src/shared/drpy-routes'
 import { customLines, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders, type SyncRouteRead } from '../src/shared/js-spiders'
+import { matchRecord } from '../src/shared/playback-rules'
 
 const config = readFileSync(new URL('../resources/drpy/official-routes.json', import.meta.url), 'utf8')
 const engines: JsSpiders[] = []
@@ -91,6 +92,91 @@ for (const sync of [false, true]) test(`bundled official config runs through the
   expect(network.sessions).toBe(2)
   expect(network.calls.filter(call => call.url.protocol === 'assets:')).toHaveLength(0)
   expect((await routes.get()).groups.flatMap(group => group.sites.map(site => site.key))).toEqual(['ikanpp-official'])
+})
+
+for (const sync of [false, true]) test(`Ikan finds the second year behind one 疾风劲草 search card (${sync ? 'TV' : 'desktop/mobile'})`, async () => {
+  const item = { id: 'series', title: '疾风劲草', type: 'tv' as const, year: 2026, genres: [], poster: null, backdrop: null }
+  const results = [
+    { vod_id: 'ik100001', vod_name: item.title, vod_year: '2024', type_name: '剧集' },
+    { vod_id: 'ik100002', vod_name: item.title, vod_year: '2026', type_name: '剧集', vod_pic: 'data:image/png;base64,AA==' },
+  ]
+  const record = '2a:' + JSON.stringify(['$', 'page', null, { children: ['$', 'search', null, { initialResults: results }] }]) + '\n'
+  const chunk = (data: string) => '<script>self.__next_f.push(' + JSON.stringify([1, data]) + ')</script>'
+  const readSync: SyncRouteRead = url => {
+    let text: string
+    if (url.pathname === '/search') {
+      text = '<a href="/title/ik100001-疾风劲草"><img alt="疾风劲草"></a>' + chunk(record.slice(0, 90)) + chunk(record.slice(90)) +
+        chunk('2b:{"initialResults":[]}\n')
+    } else if (url.pathname === '/title/ik100002') {
+      text = '<h1>疾风劲草</h1><title>疾风劲草 (2026)</title>'
+    } else if (url.pathname === '/api/lines' && url.searchParams.get('title') === 'ik100002') {
+      text = JSON.stringify({ lines: [{ sourceId: 'official:s', sourceName: '4K极速',
+        episodes: Array.from({ length: 12 }, (_, i) => ({ name: '第' + (i + 1) + '集', url: '/api/play?line=official%3As&exact=1&ep=' + (i + 1) })),
+      }] })
+    } else throw Error('Unexpected Ikan request ' + url.pathname)
+    return { url, text, status: 200 }
+  }
+  const read: RouteRead = async url => readSync(url)
+  const engine = await engineFor(readSync, sync)
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, read)
+  await routes.setEnabled(false)
+  await routes.upload('ikanpp', readFileSync(new URL('../resources/drpy/ikanpp.js', import.meta.url), 'utf8'))
+  const source = (await routes.pool()).sources[0]!
+  expect(source.name).toBe('爱看（官方）')
+  const { list } = await readCustomCatalogue(source, read, { wd: item.title, pg: '1' }, undefined, engine)
+  expect(list.map(row => row.vod_year)).toEqual(['2024', '2026'])
+  const matching = list.filter(row => matchRecord(item, row))
+  expect(matching).toHaveLength(1)
+  const detail = await readCustomDetail(source, read, matching[0]!, undefined, engine)
+  expect(matchRecord(item, detail!)).toBeDefined()
+  const episodes = customLines(source, detail!)[0]!.episodes
+  expect(episodes).toHaveLength(12)
+  const play = episodes[11]!.routePlay!
+  expect(play.flag).toBe('4K极速')
+  expect(JSON.parse(decodeURIComponent(play.entry))).toEqual({
+    path: '/api/play?line=official%3As&exact=1&ep=12', line: 'official:s', referer: 'https://www.ikanpp.com/title/ik100002',
+  })
+})
+
+for (const sync of [false, true]) test(`the 厂长资源 example passes the selected page URL to lazy (${sync ? 'TV' : 'desktop/mobile'})`, async () => {
+  const sample = readFileSync(new URL('../resources/drpy/changzhang.js', import.meta.url), 'utf8')
+  const host = 'https://www.4kcz.com'
+  const readSync: SyncRouteRead = (url, options) => {
+    let text: string
+    if (url.pathname === '/nimasile') {
+      expect(url.searchParams.get('q')).toBe('模板影片')
+      const card = '<li><h3 class="dytit"><a href="/movie/42.html">模板影片</a></h3></li>'
+      text = '<ul>' + card + card + '</ul>'
+    } else if (url.pathname === '/movie/42.html') {
+      text = '<div class="moviedteail_tt"><h1>模板影片</h1></div><ul class="moviedteail_list"><li>年份：<a>2026</a></li></ul>' +
+        '<div class="paly_list_btn"><a href="/v_play/1.html">第1集</a><a href="//www.4kcz.com/v_play/2.html">第2集</a></div>'
+    } else if (url.pathname === '/v_play/1.html') {
+      text = '<div class="videoplay"><iframe src="/embed?url=https%3A%2F%2Fmedia.example.org%2F1.m3u8%3Fa%3D1%26b%3D2"></iframe></div>'
+    } else if (url.pathname === '/v_play/2.html') {
+      text = '<iframe class="viframe" src="//player.example.org/embed"></iframe>'
+    } else if (url.href === 'https://player.example.org/embed') {
+      expect(options?.headers?.Referer).toBe(host + '/v_play/2.html')
+      text = '<script>const mysvg = "https://media.example.org/watch/2"; art.type="mp4"; art.url=mysvg;</script>'
+    } else throw Error('Unexpected example request ' + url.pathname)
+    return { url, text, status: 200 }
+  }
+  const read: RouteRead = async (url, options) => readSync(url, options)
+  const engine = await engineFor(readSync, sync)
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, read)
+  await routes.upload('', sample)
+  const source = (await routes.pool()).sources.find(site => site.name === '厂长资源')!
+  const { list } = await readCustomCatalogue(source, read, { wd: '模板影片', pg: '1' }, undefined, engine)
+  expect(list).toEqual([{ vod_id: host + '/movie/42.html', vod_name: '模板影片' }])
+  const detail = await readCustomDetail(source, read, list[0]!, undefined, engine)
+  expect(detail).toMatchObject({ vod_name: '模板影片', vod_year: '2026' })
+  const episodes = customLines(source, detail!)[0]!.episodes
+  expect(episodes.map(ep => ep.routePlay)).toEqual([1, 2].map(n => ({ flag: '厂长资源', entry: host + '/v_play/' + n + '.html' })))
+  expect(await resolveCustomEpisode(source, episodes[0]!, read, undefined, engine)).toMatchObject({
+    url: 'https://media.example.org/1.m3u8?a=1&b=2', format: 'hls',
+  })
+  expect(await resolveCustomEpisode(source, episodes[1]!, read, undefined, engine)).toMatchObject({
+    url: 'https://media.example.org/watch/2', format: 'mp4', headers: { referer: 'https://player.example.org/' },
+  })
 })
 
 test('Ikan begins loading episodes before the title page returns in the async engine', async () => {

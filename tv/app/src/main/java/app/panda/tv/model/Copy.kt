@@ -209,12 +209,14 @@ object Copy {
     }
 
     object Extra {
-        const val SEARCH_INITIALS_PLACEHOLDER = "片名 / 首字母"
+        const val SEARCH_INITIALS_PLACEHOLDER = "片名、拼音或首字母"
         const val LOADING = "加载中"
         const val LOAD_MORE = "加载更多"
         const val SAVE_ERROR = "保存失败"
         const val UNAVAILABLE = "暂时无法连接，请重试"
         const val SOURCE_UNAVAILABLE = "未找到可用片源"
+        const val DRPY_ACCESS_DENIED = "站点拒绝访问（HTTP 403），请更换线路"
+        const val DRPY_MISSING_DETAIL = "站点未返回影片详情，请更换线路"
         const val NO_ENABLED_ROUTES = "请先到「线路与直播」启用点播线路"
         const val PLUGIN_APPROVAL_REQUIRED = "请在线路页确认 TVBox 插件"
         const val DEFAULT_SOURCES_UNAVAILABLE = "无法下载默认片源，请检查网络后重试"
@@ -234,11 +236,12 @@ object Copy {
         const val UNSUPPORTED_PLAYBACK = "此设备无法播放该视频"
         const val PLAYER_RETRY = "播放失败，请重试"
         const val LINES_EXHAUSTED = "当前找到的线路都未能播放，请重试"
-        const val RESTORING_SOURCE = "正在重新连接"
         const val NO_EPISODE = "未找到这一集的可用片源"
         const val LINE = "线路"
         const val SWITCHING_LINE = "正在切换线路"
         const val LINE_SWITCH_FAILED = "切换未成功，保留当前线路"
+        const val AUTOMATIC_LINE = "自动选择"
+        const val MANUAL_LINE_FAILED = "所选线路暂时无法播放，请重试或切换线路"
         const val PERSON_WORKS = "全部作品"
         const val PERSON_NOT_FOUND = "未找到这位影人"
         const val RECOVERY_DESCRIPTION = "可恢复上次备份，或重置本机数据。恢复和重置都会保留原文件。"
@@ -250,12 +253,12 @@ object Copy {
 
         val ALL_SAFE = setOf(
             LOADING, LOAD_MORE, SAVE_ERROR, UNAVAILABLE, SOURCE_UNAVAILABLE, NO_ENABLED_ROUTES, PLUGIN_APPROVAL_REQUIRED,
-            DEFAULT_SOURCES_UNAVAILABLE,
+            DEFAULT_SOURCES_UNAVAILABLE, DRPY_ACCESS_DENIED, DRPY_MISSING_DETAIL,
             NO_SOURCE_YET, CHECKING_SOURCES,
             PAGE_NOT_FOUND, UNKNOWN_ERROR, UPDATE_UNAVAILABLE, INVALID_INPUT,
             NOT_FOUND, TIMEOUT, RATE_LIMITED, PARTIAL_METADATA, CACHED_METADATA,
             HOT_SEARCH_SOURCE, STATE_CORRUPT, UNSUPPORTED_PLAYBACK, PLAYER_RETRY, LINES_EXHAUSTED,
-            RESTORING_SOURCE, NO_EPISODE, LINE, SWITCHING_LINE, PERSON_WORKS,
+            NO_EPISODE, LINE, SWITCHING_LINE, PERSON_WORKS,
             PERSON_NOT_FOUND, State.OFFLINE, State.ERROR,
             RECOVERY_DESCRIPTION, RESTORE_BACKUP, RESET_DATA, RESTORE_CONFIRM, RESET_CONFIRM,
             LIBRARY_ITEM,

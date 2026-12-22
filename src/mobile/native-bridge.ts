@@ -1,4 +1,5 @@
 import type { MobilePlatform } from '../shared/api'
+import { extra } from '../copy.extra'
 import { MAX_ROUTE_BYTES } from '../shared/custom-route-constants'
 import { toBase64Url } from '../shared/hash'
 import { apiHeaders } from '../shared/custom-route-address'
@@ -198,7 +199,9 @@ export function proxyImageUrl(rawUrl: string | null | undefined): string | null 
   return `${cfg.origin}/__panda/img/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}`
 }
 
-export function createMediaProxy(referer: string, customHeaders: Record<string, string>, nativeBase?: string) {
+export function createMediaProxy(
+  referer: string, customHeaders: Record<string, string>, nativeBase?: string, format?: 'mp4' | 'hls',
+) {
   const cfg = getNativeConfigSync()
   const r = referer ? `&r=${encodeURIComponent(toBase64Url(referer))}` : ''
   const headers = apiHeaders(customHeaders)
@@ -207,7 +210,9 @@ export function createMediaProxy(referer: string, customHeaders: Record<string, 
   const userAgent = agent ? `&a=${encodeURIComponent(toBase64Url(agent))}` : ''
   const accept = headers.accept ? `&accept=${encodeURIComponent(toBase64Url(headers.accept))}` : ''
   const h = Object.keys(headers).length ? `&h=${encodeURIComponent(toBase64Url(JSON.stringify(headers)))}` : ''
-  const suffix = r + scoped + userAgent + accept + h
+  // WKWebView cannot infer the container from an extensionless proxy URL.
+  const mediaFormat = cfg.platform !== 'android' && format === 'mp4' ? '&format=mp4' : ''
+  const suffix = r + scoped + userAgent + accept + h + mediaFormat
   return (rawUrl: string) => {
     const url = nativeBase ? nativeMediaUrl(rawUrl, nativeBase).href : rawUrl
     if (!cfg.token) return url
@@ -282,7 +287,7 @@ export async function nativeAction(name: 'fullscreen' | 'fullscreen-orientation'
       body: JSON.stringify(payload),
       signal: controller.signal,
     })
-    if (!response.ok && name === 'fullscreen') throw new Error('全屏切换未完成，请重试')
+    if (!response.ok && name === 'fullscreen') throw new Error(extra.fullscreenFailed)
   } catch (error) {
     if (name === 'fullscreen' || name === 'fullscreen-orientation') throw error
   } finally {

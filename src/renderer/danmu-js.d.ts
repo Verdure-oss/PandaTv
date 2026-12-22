@@ -4,6 +4,7 @@ declare module 'danmu.js' {
     start?: number
     txt?: string
     mode?: 'scroll' | 'top' | 'bottom'
+    score?: number
     duration?: number
     style?: Record<string, string | number>
     attached_?: boolean

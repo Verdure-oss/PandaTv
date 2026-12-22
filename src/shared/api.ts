@@ -31,7 +31,7 @@ export type Credit = Person & { id?: string; photo?: string }
 export type Detail = MediaItem & { people?: Credit[] }
 export type PersonInfo = { id: string; name: string; photo?: string }
 /** The sources that carry an episode, best first, and the one it is playing from. */
-export type PlaySources = { current?: string; list: { key: string; name: string }[] }
+export type PlaySources = { current?: string; manual?: boolean; list: { key: string; name: string }[] }
 export type WindowState = { maximized: boolean; fullscreen: boolean }
 export type StateAction =
   | { type: 'favorite'; id: string }
@@ -86,8 +86,9 @@ export interface PandaBridge {
     /** Which sources carry the episode; the player offers them when there is more than one. */
     sources(id: string, episode: number, episodeKey?: string): Promise<PlaySources>
     playbackRules(): Promise<PlaybackRuntimeRules>
-    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; userRetry?: boolean; tryCooledLast?: boolean; failure?: 'probe' | 'stall'; from?: string; episodeKey?: string; failedCandidates?: string[] }): Promise<Playback>
+    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; userRetry?: boolean; tryCooledLast?: boolean; failure?: 'probe' | 'stall'; from?: string; automatic?: boolean; episodeKey?: string; failedCandidates?: string[] }): Promise<Playback>
     acceptSwitch(id: string, episode: number, selectionId: number, episodeKey?: string): Promise<boolean>
+    confirmPlayback(id: string, episode: number, lineKey: string, episodeKey?: string): Promise<void>
     /** Layered time alignment for a source switch. The renderer supplies frame scores, never thresholds. */
     align(input: AlignInput): Promise<AlignmentResult>
     /** The episode from the one source the viewer picked. */

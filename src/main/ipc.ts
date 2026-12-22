@@ -108,7 +108,7 @@ function alignEndpoint(value: unknown): AlignEndpoint {
   const sourceKey = string(raw.sourceKey, 40)
   const duration = raw.duration === undefined ? undefined : decimal(raw.duration)
   const durationSource = raw.durationSource === undefined ? undefined
-    : ['hls-extinf', 'mp4-moov', 'missing'].includes(String(raw.durationSource))
+    : ['hls-extinf', 'mp4-moov', 'media-element', 'missing'].includes(String(raw.durationSource))
       ? raw.durationSource as DurationSource : invalid()
   const fingerprint = raw.fingerprint === undefined ? undefined : string(raw.fingerprint, 80)
   return {
@@ -272,20 +272,23 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       const workId = id(args[0]), episode = number(args[1])
       const input = args[2]
       if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid()
-      const { quality, retry, failure, from, userRetry, tryCooledLast, episodeKey: key, failedCandidates } = input as Record<string, unknown>
+      const { quality, retry, failure, from, automatic, userRetry, tryCooledLast, episodeKey: key, failedCandidates } = input as Record<string, unknown>
       if (!QUALITIES.includes(quality as Quality) || (retry !== undefined && typeof retry !== 'boolean')) return invalid()
       if (failure !== undefined && (retry !== true || (failure !== 'probe' && failure !== 'stall'))) return invalid()
       if (userRetry !== undefined && (typeof userRetry !== 'boolean' || (userRetry && (retry !== true || failure !== undefined)))) return invalid()
       if (tryCooledLast !== undefined && typeof tryCooledLast !== 'boolean') return invalid()
       if (from !== undefined && retry) return invalid()
+      if (automatic !== undefined && (typeof automatic !== 'boolean' || (automatic && (from !== undefined || retry)))) return invalid()
       const choice = from === undefined ? undefined : playbackChoice(from)
       if (failedCandidates !== undefined && (!Array.isArray(failedCandidates) || failedCandidates.length > 10000 ||
         failedCandidates.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))) return invalid()
       const item = await data.subject(workId)
       return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), choice, failure, true,
-        { episodeKey: episodeKey(key), userRetry: userRetry === true, tryCooledLast: tryCooledLast === true,
+        { episodeKey: episodeKey(key), automatic: automatic === true, userRetry: userRetry === true, tryCooledLast: tryCooledLast === true,
           failedCandidates: failedCandidates as string[] | undefined })
     }
+    case 'playback.confirm':
+      return playback.confirmPlayback(id(args[0]), number(args[1]), playbackChoice(args[2]), episodeKey(args[3]))
     case 'playback.acceptSwitch': {
       const selection = args[2]
       if (typeof selection !== 'number' || !Number.isSafeInteger(selection) || selection < 1) return invalid()

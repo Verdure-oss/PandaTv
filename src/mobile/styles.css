@@ -1,18 +1,95 @@
 @import '../renderer/styles/index.css';
 @import '../renderer/app.css';
 
+/* Older WebViews accept grid gap but ignore it in flex rows. */
+:root[data-no-flex-gap] .app[data-mobile] .field__icon,
+:root[data-no-flex-gap] .app[data-mobile] .filters__label,
+:root[data-no-flex-gap] .app[data-mobile] .topbar__logo,
+:root[data-no-flex-gap] .app[data-mobile] .topbar__back,
+:root[data-no-flex-gap] .app[data-mobile] .setgroup__label .icon,
+:root[data-no-flex-gap] .app[data-mobile] .watch-head__title,
+:root[data-no-flex-gap] .app[data-mobile] .detail__synopsis,
+:root[data-no-flex-gap] .app[data-mobile] .player__top > .icon-btn:first-child,
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop__title,
+:root[data-no-flex-gap] .app[data-mobile] .cast-dialog__progress .spinner,
+:root[data-no-flex-gap] .app[data-mobile] .player__error .empty__text .icon,
+:root[data-no-flex-gap] .app[data-mobile] .player__source-notice-icon,
+:root[data-no-flex-gap] .app[data-mobile] .hotlist__rank,
+:root[data-no-flex-gap] .app[data-mobile] .suggest__item > .icon,
+:root[data-no-flex-gap] .app[data-mobile] .about__mark { margin-right: var(--sp-2); }
+
+:root[data-mobile][data-no-flex-gap] .btn > .icon:first-child { margin-right: 6px; }
+:root[data-mobile][data-no-flex-gap] .btn > .icon:last-child:not(:first-child),
+:root[data-no-flex-gap] .app[data-mobile] .player__ep,
+:root[data-no-flex-gap] .app[data-mobile] .select > .icon,
+:root[data-no-flex-gap] .app[data-mobile] .m-rank__tab + .m-rank__tab,
+:root[data-no-flex-gap] .app[data-mobile] .m-search-tabs .tabs__tab + .tabs__tab { margin-left: var(--sp-1); }
+
+:root[data-no-flex-gap] .app[data-mobile] .meta > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .m-hero__sub > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .osd > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .player__gesture > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .player__recovery > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .player:not([data-mini]) .player__group:last-child > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .upnext__actions > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .episode-picker__head > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .eps-ranges__tab + .eps-ranges__tab,
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop__row:not(.danmu-pop__row--col) > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop__search > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .section__title-row > * + *,
+:root[data-no-flex-gap] .app[data-mobile] .detail__actions > * + *,
+:root[data-mobile][data-no-flex-gap] .route-settings__header > * + *,
+:root[data-mobile][data-no-flex-gap] .route-settings__actions > * + *,
+:root[data-mobile][data-no-flex-gap] .toast__action,
+:root[data-mobile][data-no-flex-gap] .dialog__actions > * + * { margin-left: var(--sp-2); }
+
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop > * + *,
+:root[data-mobile][data-no-flex-gap] .about-document__body,
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop__row--col > * + * { margin-top: var(--sp-2); }
+:root[data-no-flex-gap] .app[data-mobile] .danmu-pop .chip { margin: 2px; }
+:root[data-no-flex-gap] .app[data-mobile] .search__chips { margin: 0 -4px; }
+:root[data-no-flex-gap] .app[data-mobile] .search__chips .chip { margin: 4px; max-width: calc(100% - 8px); }
+:root[data-no-flex-gap] .app[data-mobile] .shelf__track > * + * { margin-left: var(--gap); }
+:root[data-no-flex-gap] .app[data-mobile][data-form-factor='phone'] .cast > li + li { margin-left: var(--sp-3); }
+:root[data-no-flex-gap] .app[data-mobile] .bottom-nav__label { margin-top: 3px; }
+:root[data-no-flex-gap] .app[data-mobile] .player__mini-actions > * + * { margin-left: 2px; }
+:root[data-no-flex-gap] .app[data-mobile] .tabs--title .tabs__tab + .tabs__tab,
+:root[data-mobile][data-no-flex-gap] .route-settings__add-tabs .tabs__tab + .tabs__tab { margin-left: var(--sp-6); }
+:root[data-no-flex-gap] .app[data-mobile] .tablet-rail__item > span { margin-top: var(--sp-1); }
+:root[data-no-flex-gap] .app[data-mobile] .tablet-rail__item + .tablet-rail__item { margin-top: var(--sp-2); }
+:root[data-no-flex-gap] .app[data-mobile] .tablet-topbar__row > * + * { margin-left: var(--sp-3); }
+:root[data-no-flex-gap] .app[data-mobile] .page__head--person > .cast__avatar { margin-right: var(--sp-4); }
+:root[data-no-flex-gap] .app[data-mobile][data-form-factor='tablet'] .cast > li { margin: 0 var(--sp-4) var(--sp-4) 0; }
+
+@supports not (translate: 1px) {
+  :root[data-mobile] .toast-viewport,
+  .app[data-mobile] .osd,
+  .app[data-mobile] .seek__tip,
+  .app[data-mobile] .seek__thumb { transform: translateX(-50%); }
+}
+
 /* Android 7 can still ship with WebView 52. Use its native insets and flex layout. */
 @supports not (padding: max(1px, 2px)) {
-  .app[data-mobile] {
-    --sat: var(--android-sat, 0px);
-    --sab: var(--android-sab, 0px);
-    --sal: var(--android-sal, 0px);
-    --sar: var(--android-sar, 0px);
-    --gutter: 14px;
-    --c-text-2: #cdc9c2;
-    --c-text-3: #aaa69f;
+  :root[data-mobile] {
+    --sat: var(--native-top);
+    --sab: var(--native-bottom);
+    --sal: var(--native-left);
+    --sar: var(--native-right);
+    --c-text-2: #c2c4c9;
+    --c-text-3: #a0a3a8;
     --c-line: rgba(255, 255, 255, .12);
     --c-fill: rgba(255, 255, 255, .08);
+  }
+
+  :root[data-mobile][data-form-factor='phone'] {
+    --dock-inset: calc(8px + var(--sab));
+  }
+
+  .app[data-mobile] {
+    --gutter: 14px;
+    --gap: 10px;
+    --fs-display-1: 24px;
+    --fs-display-2: 21px;
   }
 
   .app[data-mobile] .topbar,
@@ -29,51 +106,17 @@
   .app[data-mobile] .page { padding-bottom: calc(32px + var(--bottom-nav-h) + var(--sab)); }
   .app[data-mobile] .m-hero-side { display: none; }
   .app[data-mobile] .m-hero__shade { background: linear-gradient(to top, rgba(14, 13, 11, .91), transparent 60%); }
-  .app[data-mobile] .m-hero__tag { margin-left: 6px; }
   .app[data-mobile] .m-hero__card { height: 30vh; }
-  .app[data-mobile][data-form-factor='phone'] .m-hero__card { height: 52vw; }
-  .app[data-mobile] .shelf__track > * { margin-right: var(--gap); }
   .app[data-mobile] .shelf { --card-w: 120px; }
   .app[data-mobile] .shelf--wide { --card-w: 200px; }
-}
 
-@supports not (inset: 0) {
-  .app[data-mobile] .scroll--page,
-  .app[data-mobile] .hero__slide,
-  .app[data-mobile] .m-hero__shade,
-  .app[data-mobile] .mobile-watch,
-  .app[data-mobile] .mobile-watch__preview,
-  .app[data-mobile] .mobile-watch__art,
-  .app[data-mobile] .mobile-watch[data-fullscreen-view] .mobile-watch__stage,
-  .app[data-mobile] .player__danmu,
-  .app[data-mobile] .player__panel-scrim,
-  .app[data-mobile] .player__error-art,
-  .app[data-mobile] .player__shade,
-  .app[data-mobile] .player__center,
-  .app[data-mobile] .player,
-  .app[data-mobile] .topbar::before {
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
-  }
-
-  .app[data-mobile] .player__top,
-  .app[data-mobile] .topbar { top: 0; right: 0; left: 0; }
-  .app[data-mobile] .player__bottom { right: 0; bottom: 0; left: 0; }
-  .app[data-mobile] .player .player__panel--dialog { top: 0; right: 0; bottom: 0; width: 60vw; max-width: 360px; background: #171614; }
+  .app[data-mobile] .player .player__panel--dialog { width: 60vw; max-width: 360px; background: var(--c-surface); }
   .app[data-mobile] .episode-picker__body { overflow-x: hidden; overflow-y: auto; }
   .app[data-mobile] .player__panel .eps-ranges { display: flex; overflow-x: auto; }
   .app[data-mobile] .player__panel .eps-ranges__tab { flex: none; padding: 8px; }
   .app[data-mobile] .player__source-notice { top: 16%; right: 0; left: 0; }
-  .app[data-mobile] .seek__track { right: 0; left: 0; background: rgba(255, 255, 255, .2); }
-  .app[data-mobile] .seek__thumb { transform: translateX(-50%); }
+  .app[data-mobile] .seek__track { background: rgba(255, 255, 255, .2); }
   .app[data-mobile] .seek__buffer { background: rgba(255, 255, 255, .26); }
-  .app[data-mobile] .seek__buffer,
-  .app[data-mobile] .seek__played { top: 0; bottom: 0; left: 0; }
-  .app[data-mobile] .tablet-rail { top: 0; bottom: 0; left: 0; }
-  .app[data-mobile][data-form-factor='tablet'] .scroll--page,
-  .app[data-mobile][data-form-factor='tablet'] .tablet-topbar { left: var(--tablet-rail-w); }
   .app[data-mobile] .scroll__viewport { overflow-x: hidden; overflow-y: auto; }
   .app[data-mobile] .shelf__track { overflow-x: auto; overflow-y: hidden; }
 }
@@ -92,6 +135,9 @@
   }
 
   .app[data-mobile] .bottom-nav__item { flex: 1; }
+  .app[data-mobile] .feature__actions { display: flex; }
+  .app[data-mobile] .feature__actions .btn { flex: 1; }
+  .app[data-mobile] .feature__actions .btn + .btn { margin-left: var(--sp-2); }
   .app[data-mobile] .player[data-error] .player__error {
     display: flex;
     flex-direction: column;
@@ -130,10 +176,25 @@
 }
 
 @supports not (aspect-ratio: 2 / 3) {
-  .app[data-mobile] .card__media { height: 0; padding-top: 150%; }
-  .app[data-mobile] .card--wide .card__media { padding-top: 56.25%; }
+  .app[data-mobile][data-form-factor='phone'] .m-hero__card::before,
+  .app[data-mobile][data-form-factor='phone'] .m-hero.skel::before {
+    display: block;
+    padding-top: 66.6667%;
+    content: '';
+  }
+  .app[data-mobile] .poster::before { display: block; padding-top: 150%; content: ''; }
+  .app[data-mobile] .card__media,
+  .app[data-mobile] .card__over { height: 0; padding-top: 150%; }
+  .app[data-mobile] .card--wide .card__media,
+  .app[data-mobile] .card--wide .card__over { padding-top: 56.25%; }
+  .app[data-mobile] .poster .img,
   .app[data-mobile] .card__media .img { position: absolute; top: 0; left: 0; }
-  .app[data-mobile] .mobile-watch:not([data-fullscreen-view]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+  @media (orientation: portrait), (max-width: 900px) {
+    .app[data-mobile][data-form-factor='tablet'] .mobile-watch:not([data-fullscreen-view]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+  }
+  @media (orientation: portrait) {
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch:not([data-fullscreen-view]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+  }
 }
 
 @media (orientation: landscape) {

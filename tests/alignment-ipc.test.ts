@@ -54,6 +54,18 @@ describe('alignment IPC timing contract', () => {
     await expect(invokeData('playback.align', [{ ...outlier, workId: 'db-2' }], client)).resolves.toMatchObject({ verified: true })
   })
 
+  it('accepts a duration measured by the media element', async () => {
+    const base = input(20)
+    const measured = {
+      ...base,
+      from: { ...base.from, durationSource: 'media-element' },
+      to: { ...base.to, durationSource: 'media-element' },
+    } as AlignInput
+    await expect(invokeData('playback.align', [measured], services())).resolves.toMatchObject({
+      layer: 'frame-check', verified: true, offsetSeconds: 1,
+    })
+  })
+
   it('preserves measured elapsed time and enforces the configured frame budget', async () => {
     const client = services()
     await expect(invokeData('playback.align', [input(config.frameBudgetMs + 1)], client)).resolves.toMatchObject({

@@ -353,6 +353,7 @@ class GoldenParityTest {
                 val em = Json.row(exp)
                 assertNotNull(got)
                 assertEquals(em["weak"] == true, got!!.weak)
+                assertEquals(em["requiresEpisodes"] == true, got.requiresEpisodes)
                 val rng = em["range"]?.let { Json.row(it) }
                 if (rng == null) assertNull(got.range)
                 else assertEquals(EpisodeRange(rng["name"] as String, (rng["first"] as Number).toInt(), (rng["last"] as Number).toInt()), got.range)

@@ -46,7 +46,7 @@ export interface SwitchEvent {
   readonly mode: SwitchMode
 }
 
-export type DurationSource = 'hls-extinf' | 'mp4-moov' | 'missing'
+export type DurationSource = 'hls-extinf' | 'mp4-moov' | 'media-element' | 'missing'
 
 export interface DurationInput {
   readonly fromSeconds: number | null

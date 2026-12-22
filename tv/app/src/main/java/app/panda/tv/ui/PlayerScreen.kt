@@ -420,7 +420,8 @@ class PlayerScreen(
             }
             return mediaKey
         }
-        if (errorBox.visibility == View.VISIBLE || panelMode != null) return mediaKey
+        if (errorBox.visibility == View.VISIBLE) return mediaKey
+        if (panelMode != null && !mediaKey) return false
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -681,10 +682,10 @@ class PlayerScreen(
         }
         sideListClip.addView(sideGrid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         sidePanel.addView(sideListClip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(errorBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(panelScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(sidePanel, FrameLayout.LayoutParams(Theme.dp(ctx, 356), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
 
-        root.addView(errorBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         surfaceView.setOnClickListener { if (errorBox.visibility != View.VISIBLE) setOverlayVisible(!overlayVisible) }
         surfaceView.isFocusable = false
     }
@@ -763,6 +764,9 @@ class PlayerScreen(
 
             override fun onRenderedFirstFrame() {
                 if (!isCurrentMedia()) return
+                if (!sourceStarted) playbackData?.lineKey?.let { line ->
+                    nav.app.playback.confirmPlayback(itemId, episode, line, mediaItem?.episodeKey(episode))
+                }
                 videoShutter.visibility = View.GONE
                 sourceStarted = true
                 startedPlayback = true
@@ -882,6 +886,7 @@ class PlayerScreen(
         userRetry: Boolean = false,
         retainCurrent: Boolean = false,
         rejectedCandidates: Set<String> = emptySet(),
+        automatic: Boolean = false,
     ) {
         preparedNext = null
         seekCommitJob?.cancel()
@@ -933,7 +938,7 @@ class PlayerScreen(
             upNextCancelled = false
         }
         errorBox.visibility = View.GONE
-        showOverlay()
+        if (!retry || userRetry) showOverlay()
         if (!keepPlaying) {
             sourceStarted = false
             showBuffering(true)
@@ -950,12 +955,12 @@ class PlayerScreen(
                     val workHints = dataSource.workHints(item.id)
                     var candidate: Playback? = null
                     var lastError: Throwable? = null
-                    val maxTries = if (retry || fromSource != null) 1 else 3
+                    val maxTries = if (retry || fromSource != null || automatic) 1 else 3
                     for (attempt in 0 until maxTries) {
                         try {
                             candidate = playbackService.resolve(item, targetEpisode, targetQuality, retry = retry,
                                 hints = workHints, from = fromSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom,
-                                userRetry = userRetry, failedCandidates = rejectedCandidates)
+                                userRetry = userRetry, failedCandidates = rejectedCandidates, automatic = automatic)
                             break
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -964,6 +969,7 @@ class PlayerScreen(
                             val message = error.message.orEmpty()
                             val finalAnswer = message in listOf(
                                 Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_ENABLED_ROUTES, Copy.Extra.PLUGIN_APPROVAL_REQUIRED,
+                                Copy.Extra.DRPY_ACCESS_DENIED, Copy.Extra.DRPY_MISSING_DETAIL,
                                 Copy.Extra.NO_EPISODE, Copy.Extra.NOT_FOUND, Copy.Extra.INVALID_INPUT,
                                 Copy.Extra.UNSUPPORTED_PLAYBACK, Copy.Extra.LINES_EXHAUSTED,
                             )
@@ -1009,12 +1015,10 @@ class PlayerScreen(
                         val available = if (complete) runCatching { playbackService.availability(item, hints, true) }.getOrNull() else null
                         coroutineContext.ensureActive()
                         if (destroyed || generation != loadGeneration) return@launch
-                        val oldSources = playSources
                         val oldItem = mediaItem
                         val panel = panelMode
-                        val focusedSource = oldSources?.list?.getOrNull(sideGrid.selectedPosition)?.key
                         val focusedEpisode = if (panel == Panel.EPISODES && oldItem != null) Rules.playableEpisodes(oldItem).getOrNull(sideGrid.selectedPosition) else null
-                        if (srcs != null) playSources = srcs
+                        if (srcs != null) updateSources(srcs)
                         if (available != null) {
                             val key = item.episodeKey(targetEpisode)
                             val refreshed = available.applyTo(item)
@@ -1027,11 +1031,7 @@ class PlayerScreen(
                             }
                         }
                         syncButtons()
-                        if (panel == Panel.LINES && oldSources != playSources) {
-                            openPanel(panel, lineBtn)
-                            val position = playSources?.list?.indexOfFirst { it.key == focusedSource } ?: -1
-                            if (position >= 0) sideGrid.selectedPosition = position
-                        } else if (panel == Panel.EPISODES && oldItem != mediaItem) {
+                        if (panel == Panel.EPISODES && oldItem != mediaItem) {
                             openPanel(panel, episodesBtn)
                             val position = mediaItem?.let { Rules.playableEpisodes(it).indexOf(focusedEpisode) } ?: -1
                             if (position >= 0) sideGrid.selectedPosition = position
@@ -1046,7 +1046,20 @@ class PlayerScreen(
                     if (!retainCurrent) showOsd(TvIcon.REFRESH, Copy.Extra.LINE_SWITCH_FAILED)
                     scheduleIdleHide()
                 } else {
-                    showError(t)
+                    val item = mediaItem ?: return@launch
+                    if (playSources == null && nav.app.playback.hasManualSelection(item.id)) {
+                        playSources = PlaySources(emptyList(), manual = true)
+                    }
+                    val changeLine = showError(t)
+                    val hints = nav.app.douban.workHints(item.id)
+                    for (complete in listOf(false, true)) {
+                        val sources = runCatching { nav.app.playback.sources(item, targetEpisode, hints, complete) }.getOrNull()
+                        coroutineContext.ensureActive()
+                        if (destroyed || generation != loadGeneration) return@launch
+                        if (sources == null) continue
+                        updateSources(sources)
+                        changeLine.visibility = View.VISIBLE
+                    }
                 }
             }
         }
@@ -1137,8 +1150,10 @@ class PlayerScreen(
         retainCurrent: Boolean = false,
     ): Boolean {
         if (destroyed) return false
+        val failed = playbackData
+        val reconnect = !retainCurrent && (sourceStarted || failed?.drpy == true) && failed?.candidateId !in failedCandidates
         if (retainCurrent) {
-            if (loadJob?.isActive == true || failedCandidates.isNotEmpty()) return false
+            if (failed?.drpy == true || playSources?.manual == true || loadJob?.isActive == true || failedCandidates.isNotEmpty()) return false
             val now = System.currentTimeMillis()
             val budget = nav.app.ruleCalibration?.budget
             val allowed = budget?.let { SwitchBudgetRules.evaluateSwitch(switchEvents, now, it).allowed } ?: (switchEvents.size < 2)
@@ -1158,18 +1173,34 @@ class PlayerScreen(
         if (p != null && p.duration > 0L) resumeAtSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         if (!retainCurrent) p?.pause()
         Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} preventive=$retainCurrent")
-        showOsd(TvIcon.REFRESH, Copy.Extra.RESTORING_SOURCE)
         loadAndStart(
             retry = true,
             fromSource = null,
             retryFailureKind = if (retainCurrent) null else playbackFailureKind(sourceStarted),
             retainCurrent = retainCurrent,
-            rejectedCandidates = if (retainCurrent) emptySet() else failedCandidates.toSet(),
+            rejectedCandidates = when {
+                retainCurrent -> emptySet()
+                reconnect -> failedCandidates.filterNot { it == failed?.candidateId }.toSet()
+                else -> failedCandidates.toSet()
+            },
         )
         return true
     }
 
-    private fun showError(t: Throwable) {
+    private fun updateSources(sources: PlaySources) {
+        val previous = playSources
+        if (previous == sources) return
+        playSources = sources
+        if (panelMode != Panel.LINES) return
+        // The first row is always automatic. Late sites can reorder the other rows.
+        val index = sideGrid.selectedPosition
+        val focused = previous?.list?.getOrNull(index - 1)?.key
+        openPanel(Panel.LINES, lastPanelAnchor ?: lineBtn)
+        val position = sources.list.indexOfFirst { it.key == focused }
+        if (index == 0 || position >= 0) sideGrid.selectedPosition = position + 1
+    }
+
+    private fun showError(t: Throwable): View {
         picture.close()
         danmu.clear()
         hideSourceNotice()
@@ -1190,12 +1221,21 @@ class PlayerScreen(
         topShade.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         bottomShade.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         errorBox.removeAllViews()
-        val msg = Copy.errorText(t)
+        val msg = if (playSources?.manual == true) Copy.Extra.MANUAL_LINE_FAILED else Copy.errorText(t)
         val box = Theme.emptyOrErrorBox(ctx, msg, Copy.Action.RETRY, focusRetry = true) {
             failedCandidates.clear()
             switchEvents.clear()
             loadAndStart(retry = true, fromSource = null, userRetry = true)
         }
+        val changeLine = Theme.pillButton(ctx, Copy.Extra.LINE, icon = TvIcon.LINE).apply {
+            visibility = if (playSources != null) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = Theme.dp(ctx, 12)
+            }
+            setOnClickListener { openPanel(Panel.LINES, this) }
+        }
+        box.addView(changeLine)
         box.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1205,6 +1245,7 @@ class PlayerScreen(
         })
         errorBox.addView(box)
         errorBox.visibility = View.VISIBLE
+        return changeLine
     }
 
     private fun showBuffering(visible: Boolean) {
@@ -1214,9 +1255,10 @@ class PlayerScreen(
             return
         }
         bufferingJob = scope.launch {
-            if (sourceStarted) delay(250)
+            val resuming = videoShutter.visibility == View.GONE && failedCandidates.isNotEmpty()
+            if (resuming) delay(1_000) else if (sourceStarted) delay(250)
             if (!destroyed && screenShown && errorBox.visibility != View.VISIBLE) {
-                bufferingText.text = if (sourceStarted) Copy.Player.BUFFERING else Copy.Player.PREPARING
+                bufferingText.text = if (sourceStarted || resuming) Copy.Player.BUFFERING else Copy.Player.PREPARING
                 bufferingCard.visibility = View.VISIBLE
             }
         }
@@ -1429,7 +1471,7 @@ class PlayerScreen(
         }
 
         val srcs = playSources
-        lineBtn.visibility = if (srcs != null && srcs.list.size > 1) View.VISIBLE else View.GONE
+        lineBtn.visibility = if (srcs != null && srcs.list.isNotEmpty()) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
         (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
     }
@@ -1565,7 +1607,7 @@ class PlayerScreen(
         quality = next
         PlaybackPreferences.quality = quality
         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
-        loadAndStart(retry = false, fromSource = playSources?.current)
+        loadAndStart(retry = false, fromSource = null)
     }
 
     private fun nextEpisode(): Int? = mediaItem?.let { Rules.nextEpisode(it, episode) }
@@ -1774,16 +1816,17 @@ class PlayerScreen(
             }
             Panel.LINES -> {
                 val sources = playSources ?: return
-                count = sources.list.size
-                selected = sources.list.indexOfFirst { it.key == sources.current }
+                val current = sources.list.indexOfFirst { it.key == sources.current }
+                count = sources.list.size + 1
+                selected = if (!sources.manual) 0 else if (current >= 0) current + 1 else -1
                 title = Copy.Extra.LINE
-                label = { sources.list[it].name }
+                label = { index -> if (index == 0) Copy.Extra.AUTOMATIC_LINE else sources.list[index - 1].name }
                 pick = { index ->
-                    if (index != selected) {
+                    if (index != selected || errorBox.visibility == View.VISIBLE) {
                         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
                         showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
                         failedCandidates.clear()
-                        loadAndStart(retry = false, fromSource = sources.list[index].key)
+                        loadAndStart(retry = false, fromSource = sources.list.getOrNull(index - 1)?.key, automatic = index == 0)
                     }
                 }
             }
@@ -1804,6 +1847,7 @@ class PlayerScreen(
             }
         }
         if (count < 1) return
+        val opening = panelMode != mode
         panelMode = mode
         lastPanelAnchor = anchor
         idleJob?.cancel()
@@ -1817,6 +1861,7 @@ class PlayerScreen(
         panelCaption.text = when (mode) {
             Panel.EPISODES -> "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
             Panel.DANMU -> danmu.status
+            Panel.LINES -> playSources?.let { srcs -> srcs.list.firstOrNull { it.key == srcs.current }?.name } ?: titleTv.text
             else -> titleTv.text
         }
         sidePanel.layoutParams = sidePanel.layoutParams.apply {
@@ -1850,7 +1895,7 @@ class PlayerScreen(
         }
         sidePanel.visibility = View.VISIBLE
         sidePanel.animate().cancel()
-        val motion = TvMotion.enabled(ctx)
+        val motion = opening && TvMotion.enabled(ctx)
         sidePanel.alpha = if (motion) 0.85f else 1f
         sidePanel.translationX = if (motion) Theme.dp(ctx, 14).toFloat() else 0f
         if (motion) sidePanel.animate().alpha(1f).translationX(0f).setDuration(135L).setInterpolator(Theme.decelerate).start()
@@ -1873,7 +1918,8 @@ class PlayerScreen(
         panelScrim.visibility = View.GONE
         val target = lastPanelAnchor?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn
         lastPanelAnchor = null
-        if (restoreFocus) showOverlay(target)
+        if (restoreFocus && errorBox.visibility == View.VISIBLE) target.requestFocus()
+        else if (restoreFocus) showOverlay(target)
     }
 
     private fun panelRowView(compact: Boolean): TextView = Theme.optionLabel(ctx, if (compact) 13f else 14.5f, Theme.FILL).apply {

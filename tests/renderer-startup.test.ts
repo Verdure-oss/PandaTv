@@ -15,6 +15,14 @@ it('accepts the first decodable desktop MP4 frame after zero without weakening r
   expect(needsStartupSeek(0.5, 0, 'mp4', { ...initial, reattaching: true, paused: true })).toBe(true)
 })
 
+it('keeps the exact frame when a line switch happens while paused', () => {
+  const pausedSwitch = { initial: false, appleMobile: false, reattaching: false, paused: true }
+  expect(needsStartupSeek(0, 1.4, 'mp4', pausedSwitch)).toBe(true)
+  expect(needsStartupSeek(0, 0.94, 'mp4', pausedSwitch)).toBe(true)
+  expect(needsStartupSeek(0.9, 0.94, 'mp4', pausedSwitch)).toBe(false)
+  expect(needsStartupSeek(0, 1.4, 'mp4', { ...pausedSwitch, paused: false })).toBe(true)
+})
+
 it('excludes a long pause from startup and resumes with the remaining active deadline', async () => {
   const fail = vi.fn(), watch = new StartupWatchdog(15000, fail)
   watch.setEnabled(true)

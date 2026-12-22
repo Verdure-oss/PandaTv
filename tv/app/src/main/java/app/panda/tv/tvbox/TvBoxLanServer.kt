@@ -380,14 +380,19 @@ class TvBoxLanServer(
             }
             req.path == "/api/drpy/save" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
-                val raw = (Json.text(body["rawJson"]) ?: Json.text(body["raw"]) ?: Json.text(body["content"]))
-                    ?: error("请提供 DRPY JSON 配置内容")
-                val document = TvBoxConfigParser.parseDrpyDocument(raw)
                 val requestedName = Json.text(body["name"]).orEmpty().take(80)
+                val document = if ("script" in body) {
+                    TvBoxConfigParser.parseDrpyScript(body["script"] as? String ?: error("请提供 DRPY 脚本"), requestedName)
+                } else {
+                    // Older paired pages send an already packaged document.
+                    val raw = Json.text(body["rawJson"]) ?: Json.text(body["raw"]) ?: Json.text(body["content"])
+                        ?: error("请提供 DRPY 脚本")
+                    TvBoxConfigParser.parseDrpyDocument(raw)
+                }
                 val name = requestedName.ifEmpty { document.name }.ifEmpty {
                     document.config.sites.firstOrNull()?.name.orEmpty()
                 }.ifEmpty { "DRPY 线路" }
-                val result = onSaveRoute(null, name, "", document.canonicalJson)
+                val result = onSaveRoute(Json.text(body["id"]), name, "", document.canonicalJson)
                 val saved = requireNotNull(result.route) { "DRPY 线路保存失败" }
                 writeJson(
                     out,

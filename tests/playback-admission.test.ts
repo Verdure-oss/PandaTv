@@ -86,6 +86,54 @@ afterEach(async () => {
 })
 
 describe('source admission and selection ownership', () => {
+  it('returns one actionable error when the sole uploaded script receives HTTP 403', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    await routes.setEnabled(false)
+    await routes.upload('本站', "var rule = { title: '本站', host: 'https://site.example.org' }")
+    const run = vi.fn(async () => { throw Error('站点请求失败（HTTP 403）') })
+    const client = await service([], { routes, spiders: { run }, requeryDelayMs: 1 })
+    await expect(client.availability(serial)).rejects.toThrow(extra.drpyAccessDenied)
+    await expect(client.resolve(serial, 1)).rejects.toThrow(extra.drpyAccessDenied)
+    await expect(client.sources(serial, 1)).rejects.toThrow(extra.drpyAccessDenied)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the decoded DRPY flag across prefetch and a temporary failure, falling back only for an absent episode or rejected address', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    await routes.setEnabled(false)
+    await routes.upload('本站', "var rule = { title: '本站', host: 'https://site.example.org' }")
+    const played: string[] = []
+    const spiders: LocalSpiders = { run: async (_source, call) => {
+      const row = { vod_id: 'one', vod_name: serial.title, vod_year: '2023', type_name: '电视剧', vod_play_from: '快$$$稳',
+        vod_play_url: '第1集$fast1#第2集$fast2#第3集$fast3$$$第1集$slow1#第2集$slow2' }
+      if (call.action === 'player') played.push(call.id)
+      const result = call.action === 'player' ? { url: 'https://media.example.org/' + call.id + '.mp4', parse: 0 } : { list: [row] }
+      return { text: JSON.stringify(result), url: new URL('https://site.example.org/') }
+    } }
+    let interrupted = true
+    transport.openPublic.mockImplementation(async raw => {
+      const path = new URL(raw).pathname
+      if (path === '/slow2.mp4' && interrupted) {
+        interrupted = false
+        return response(String(raw), mp4, 'video/mp4', 503)
+      }
+      return response(String(raw), mp4, 'video/mp4', path === '/fast1.mp4' ? 404 : 200)
+    })
+    const client = await service([], { routes, spiders, health: health() })
+    const first = await client.resolve(serial, 1)
+    expect(first.drpy).toBe(true)
+    expect((await client.resolve(serial, 2)).lineKey).not.toBe(first.lineKey)
+    client.confirmPlayback(serial.id, 1, first.lineKey!)
+    const next = await client.resolve(serial, 2)
+    expect(next.lineKey).toBe(first.lineKey)
+    expect(played).toEqual(['fast1', 'slow1', 'fast2', 'slow2', 'slow2'])
+    const backup = await client.resolve(serial, 2, undefined, true, {}, undefined, 'stall', false, { failedCandidates: [next.candidateId!] })
+    expect(backup.lineKey).not.toBe(first.lineKey)
+    expect((await client.resolve(serial, 3)).lineKey).toBe(backup.lineKey)
+    expect(played.slice(-2)).toEqual(['fast2', 'fast3'])
+    expect((await client.sources(serial, 3)).manual).toBeFalsy()
+  })
+
   it.each(['playable', 'cooled', 'missing', 'bad media', 'manual', 'disabled', 'player failure'])('gives built-in DRPY first refusal: %s', async mode => {
     const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
     const official = (await routes.pool()).sources[0].key
@@ -120,7 +168,18 @@ describe('source admission and selection ownership', () => {
       expect((await client.resolve(movie, 1)).sourceKey).toBe(official)
       expect(probes).toEqual(['official', 'a', 'official'])
     }
-    if (mode === 'manual') expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
+    if (mode === 'manual') {
+      expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
+      expect((await client.resolve(movie, 1, undefined, true, {}, undefined, undefined, false, { userRetry: true })).sourceKey).toBe('a')
+      await expect(client.resolve(movie, 1, undefined, true, {}, undefined, 'stall', true,
+        { failedCandidates: [first.candidateId!] })).rejects.toThrow(extra.linesExhausted)
+      expect(probes.every(source => source === 'a')).toBe(true)
+      const reset = await client.resolve(movie, 1, undefined, false, {}, undefined, undefined, true, { automatic: true })
+      expect(reset.sourceKey).toBe(official)
+      expect((await client.sources(movie, 1)).manual).toBe(true)
+      expect(client.acceptSwitch(movie.id, 1, reset.selectionId!)).toBe(true)
+      expect((await client.sources(movie, 1)).manual).toBeFalsy()
+    }
   })
 
   it('exhausts built-in DRPY mirrors before third-party playback even when the decoder cools their shared site', async () => {
@@ -859,7 +918,7 @@ describe('source admission and selection ownership', () => {
     try {
       const archive = health(), client = await service(['a', 'b'], { health: archive })
       transport.openPublic.mockImplementation(async (url: string) => response(url))
-      await client.resolve(movie, 1, undefined, false, {}, 'a')
+      expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
       expect((await client.resolve(movie, 1, undefined, true, {}, undefined, 'probe')).sourceKey).toBe('b')
       now += 31_000
       transport.openPublic.mockClear()

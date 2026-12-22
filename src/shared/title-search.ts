@@ -3,6 +3,7 @@ export interface InitialsDictionary {
   version: number;
   ranges: Array<[number, string]>;
   variants: { [code: string]: string };
+  readings?: Record<string, string[]>;
 }
 interface TitleEntry { title: string; key: string; variants: string }
 export interface TitleMatch { score: number; offset: number; length: number }
@@ -24,8 +25,8 @@ export function suggestedSubjectIds(value: unknown): string[] {
 }
 
 export function initialQuery(value: string): string | undefined {
-  const query = value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-  return /^[a-z][a-z0-9]{1,31}$/.test(query) ? query : undefined;
+  const query = value.normalize('NFKC').toLowerCase().replace(/[\s'’]+/g, '').replace(/ü/g, 'v');
+  return /^[a-z0-9]{2,100}$/.test(query) && /[a-z]/.test(query) ? query : undefined;
 }
 
 export function titleCharacters(title: string): string[] {
@@ -48,7 +49,7 @@ function variantExpression(query: string): RegExp {
   return new RegExp('(?:^|\\|)' + [...query].map(letter => `[^|]*${letter}[^|]*`).join('\\|') + '(?=\\||$)');
 }
 
-function entryMatch(entry: TitleEntry, query: string, expression: RegExp): TitleMatch | undefined {
+function initialsMatch(entry: TitleEntry, query: string, expression: RegExp): TitleMatch | undefined {
   let offset = entry.key.indexOf(query);
   let alternate = false;
   if (offset < 0 && entry.variants) {
@@ -63,7 +64,41 @@ function entryMatch(entry: TitleEntry, query: string, expression: RegExp): Title
   return { score: (exact ? 0 : offset === 0 ? 10 : 40 + offset) + (alternate ? 2 : 0) + (entry.key.length - query.length) / 1000, offset, length: query.length };
 }
 
-/** Complete literal and initials matches precede partial matches. */
+function readings(character: string, dictionary: InitialsDictionary): string[] {
+  return dictionary.readings?.[character] ?? (/^[a-z0-9]$/i.test(character) ? [character.toLowerCase()] : []);
+}
+
+// Keep reachable positions in the input, never all permutations of a polyphonic title.
+function pinyinMatch(title: string, query: string, dictionary: InitialsDictionary): TitleMatch | undefined {
+  if (!dictionary.readings || query.length < 3) return;
+  for (let start = 0; start < title.length - 1; start++) {
+    const first = readings(title[start], dictionary);
+    if (!first.some(word => query.startsWith(word))) continue;
+    let offsets = new Set([0]);
+    for (let i = start; i < title.length && offsets.size; i++) {
+      const next = new Set<number>();
+      for (const word of readings(title[i], dictionary)) for (const at of offsets) {
+        if (!query.startsWith(word, at)) continue;
+        const end = at + word.length;
+        if (end === query.length && i > start) {
+          const length = i - start + 1;
+          const base = start ? 35 + start : length === title.length ? -0.5 : 5;
+          return { score: base + (title.length - length) / 1000, offset: start, length };
+        }
+        if (end < query.length) next.add(end);
+      }
+      offsets = next;
+    }
+  }
+}
+
+function entryMatch(entry: TitleEntry, query: string, expression: RegExp, dictionary: InitialsDictionary): TitleMatch | undefined {
+  const initials = initialsMatch(entry, query, expression);
+  const full = pinyinMatch(entry.title, query, dictionary);
+  return full && (!initials || full.score < initials.score) ? full : initials;
+}
+
+/** Complete literal, full pinyin and initials matches precede partial matches. */
 export function titleSearchScore(title: string, query: string, dictionary: InitialsDictionary): number {
   const characters = titleCharacters(title);
   const plain = characters.join('').toLowerCase();
@@ -75,23 +110,44 @@ export function titleSearchScore(title: string, query: string, dictionary: Initi
   if (offset >= 0) return offset === 0 ? 3 : 4;
   const letters = characters.map(character => characterLetters(character, dictionary));
   const key = letters.map(group => group[0]).join('');
-  return entryMatch({ title, key, variants: letters.join('|') }, initials, variantExpression(initials))?.score ?? Infinity;
+  return entryMatch({ title: plain, key, variants: letters.join('|') }, initials, variantExpression(initials), dictionary)?.score ?? Infinity;
 }
 
 export class TitleSearchIndex {
-  private readonly entries: TitleEntry[];
+  private readonly pairs = new Map<string, TitleEntry[]>();
+  readonly size: number;
   readonly generatedAt: string;
   constructor(readonly dictionary: InitialsDictionary, titles: string) {
     if (dictionary.version !== 1 || !Array.isArray(dictionary.ranges) || !dictionary.variants) throw new Error('Invalid initials dictionary');
     const lines = titles.replace(/\r\n?/g, '\n').split('\n');
     if (lines[0] !== '# Panda title index v1') throw new Error('Invalid title vocabulary');
     this.generatedAt = lines[1]?.replace(/^# /, '') ?? '';
-    this.entries = lines.slice(2).flatMap(line => {
+    let size = 0;
+    for (const line of lines.slice(2)) {
       const [key, variants, title] = line.split('\t');
-      return key && title && /^[a-z0-9]{2,160}$/.test(key) ? [{ title, key, variants: variants ?? '' }] : [];
-    });
+      if (!title || !/^[a-z0-9]{2,160}$/.test(key)) continue;
+      const plain = titleCharacters(title).join('');
+      const entry = { title: plain, key, variants };
+      const letters = variants ? variants.split('|') : key;
+      const lower = plain.toLowerCase();
+      const add = (pair: string) => {
+        const bucket = this.pairs.get(pair);
+        if (!bucket) this.pairs.set(pair, [entry]);
+        else if (bucket[bucket.length - 1] !== entry) bucket.push(entry);
+      };
+      // Index adjacent initials and syllable starts, including internal title fragments.
+      for (let i = 0; i < key.length - 1; i++) {
+        add(key.slice(i, i + 2));
+        for (const a of letters[i]) for (const b of letters[i + 1]) add(a + b);
+        for (const word of readings(lower[i], dictionary)) {
+          if (word.length > 1) add(word.slice(0, 2));
+          else for (const next of readings(lower[i + 1], dictionary)) add(word + next[0]);
+        }
+      }
+      size++;
+    }
+    this.size = size;
   }
-  get size() { return this.entries.length; }
 
   hints(input: string, limit = 8): string[] {
     return this.terms(input, limit);
@@ -99,21 +155,24 @@ export class TitleSearchIndex {
 
   terms(input: string, limit = 6): string[] {
     const query = initialQuery(input);
-    if (!query) return [];
+    if (!query || limit <= 0) return [];
     const expression = variantExpression(query);
-    const found: Array<{ entry: TitleEntry; match: TitleMatch }> = [];
-    for (const entry of this.entries) {
-      const match = entryMatch(entry, query, expression);
-      if (match) found.push({ entry, match });
+    const found: Array<{ term: string; score: number }> = [];
+    for (const entry of this.pairs.get(query.slice(0, 2)) ?? []) {
+      const match = entryMatch(entry, query, expression, this.dictionary);
+      if (!match || (found.length === limit && match.score >= found[limit - 1].score)) continue;
+      const term = entry.title.slice(match.offset, match.offset + match.length);
+      if (!/[〇\u3400-\u9FFF\uF900-\uFAFF]/.test(term)) continue;
+      const previous = found.findIndex(row => row.term === term);
+      if (previous >= 0) {
+        if (found[previous].score <= match.score) continue;
+        found.splice(previous, 1);
+      }
+      const insert = found.findIndex(row => row.score > match.score);
+      found.splice(insert < 0 ? found.length : insert, 0, { term, score: match.score });
+      if (found.length > limit) found.pop();
     }
-    found.sort((a, b) => a.match.score - b.match.score);
-    const terms = new Set<string>();
-    for (const { entry, match } of found) {
-      const term = titleCharacters(entry.title).slice(match.offset, match.offset + match.length).join('');
-      if (/[\u3400-\u9FFF\uF900-\uFAFF]/.test(term)) terms.add(term);
-      if (terms.size >= limit) break;
-    }
-    return [...terms];
+    return found.map(row => row.term);
   }
   score(title: string, query: string) { return titleSearchScore(title, query, this.dictionary); }
   scoreTitles(titles: readonly (string | undefined)[], query: string) {

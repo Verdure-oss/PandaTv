@@ -88,6 +88,17 @@ export function switchOffset(
   if (difference <= Math.min(config.absoluteToleranceSec, fromDuration * config.ratioTolerance)) return 0
 }
 
+/** Offset for an explicit line switch, keeping the clock when the rules judge the runtimes compatible. */
+export function manualSwitchOffset(
+  verdict: Pick<AlignmentResult, 'verified' | 'layer' | 'reason' | 'offsetSeconds' | 'durationJudge'>,
+  manualBuiltin: boolean, manualSwitch: boolean, fromDuration: number | undefined, decodedDuration: number | undefined,
+  config: ResolvedAlignmentConfig,
+): number | undefined {
+  const aligned = switchOffset(verdict, manualBuiltin, fromDuration, decodedDuration, config)
+  if (aligned !== undefined) return aligned
+  return manualSwitch && verdict.reason === 'no-match' && verdict.durationJudge?.verdict === 'consistent' ? 0 : undefined
+}
+
 function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
   if (!video.requestVideoFrameCallback) {
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
@@ -103,7 +114,7 @@ function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Prom
 /** The same abort signal covers attachment, metadata, play(), seeking and decoded frames. */
 export async function scorePlaybackOffsets(
   playback: Playback, position: number, offsets: readonly number[], reference: FrameSample,
-  budgetMs: number, prepareBudgetMs: number, parent?: AbortSignal, preferNativeHls = false,
+  budgetMs: number, prepareBudgetMs: number, parent?: AbortSignal, preferNativeHls = false, stopSimilarity?: number,
 ): Promise<{ samples: ScoredSample[]; elapsedMs: number; decodedDuration?: number }> {
   if (!offsets.length || budgetMs <= 0) return { samples: [], elapsedMs: 0 }
   if (parent) checkAbort(parent)
@@ -165,19 +176,16 @@ export async function scorePlaybackOffsets(
       await waitForMedia(video, 'loadeddata', signal)
     }
     checkAbort(signal)
-    // Freeze the sampling clock once the decoder has supplied a usable frame.
+    // Decode every candidate position while the media is prepared. An HLS seek has to
+    // fetch a segment before a frame exists, so charging that wait to the 1200 ms frame
+    // comparison budget rejected every cross-line switch on a real connection.
     video.pause()
-    clearTimeout(timeout)
-    finishPrepare('ready')
-    const samplingStart = performance.now()
-    finishSampling = beginPlaybackMetric('alignment', { sourceKey: playback.sourceKey, format: playback.format })
-    timeout = setTimeout(() => abort(new Error('alignment-budget-exceeded')), budgetMs)
-    const scored: ScoredSample[] = []
+    const frames: Array<{ offsetSeconds: number; frame: FrameSample }> = []
     let unavailableReason: string | undefined
-    for (const offsetSeconds of offsets) {
+    const capture = async (offsetSeconds: number) => {
       const duration = Number.isFinite(video.duration) ? video.duration : playback.duration ?? Infinity
       const target = position + offsetSeconds
-      if (target < 0 || target >= duration) continue
+      if (target < 0 || target >= duration) return undefined
       if (Math.abs(video.currentTime - target) > 0.001) {
         // A paused seek can present its only frame before seeked fires. Register
         // the frame callback first, and keep the clock paused at the sample target.
@@ -188,12 +196,30 @@ export async function scorePlaybackOffsets(
         else { await seeked; await waitForDecodedFrame(video, signal) }
       }
       checkAbort(signal)
-      const frame = videoFrameSample(video, reason => { unavailableReason = reason })
-      scored.push({ offsetSeconds, similarity: similarity(reference, frame), valid: reference.valid && frame.valid })
+      return videoFrameSample(video, reason => { unavailableReason = reason })
+    }
+    for (const offsetSeconds of offsets) {
+      const frame = await capture(offsetSeconds)
+      if (!frame) continue
+      frames.push({ offsetSeconds, frame })
+      // A verified match ends the search; mirrored offsets only matter when this one misses.
+      if (reference.valid && frame.valid && stopSimilarity !== undefined && similarity(reference, frame) >= stopSimilarity) break
+    }
+    clearTimeout(timeout)
+    finishPrepare('ready')
+    const samplingStart = performance.now()
+    finishSampling = beginPlaybackMetric('alignment', { sourceKey: playback.sourceKey, format: playback.format })
+    timeout = setTimeout(() => abort(new Error('alignment-budget-exceeded')), budgetMs)
+    const scored: ScoredSample[] = []
+    for (const { offsetSeconds, frame } of frames) {
+      checkAbort(signal)
+      const sample = { offsetSeconds, similarity: similarity(reference, frame), valid: reference.valid && frame.valid }
+      scored.push(sample)
+      if (sample.valid && stopSimilarity !== undefined && sample.similarity >= stopSimilarity) break
     }
     const elapsedMs = performance.now() - samplingStart
     finishSampling('ready', { similarity: Math.max(...scored.filter(row => row.valid).map(row => row.similarity), 0), reason: unavailableReason })
-    const decodedDuration = scored.length && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 ? video.duration : undefined
+    const decodedDuration = frames.length && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 ? video.duration : undefined
     return { samples: scored, elapsedMs, decodedDuration }
   }
   try {

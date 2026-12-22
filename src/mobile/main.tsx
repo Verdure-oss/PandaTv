@@ -2,35 +2,34 @@ import './compat'
 import '@fontsource-variable/inter'
 import './styles.css'
 
+declare function pandaBootFailed(): void
+
+const bootPanel = document.querySelector('.mobile-boot')
 let root: import('react-dom/client').Root | undefined
 let failed = false
 
-function showBootError(error: unknown) {
+function showBootError() {
   if (failed) return
   failed = true
   root?.unmount()
   root = undefined
   const container = document.getElementById('root')
-  if (!container) return
-  const panel = document.createElement('section')
-  panel.className = 'mobile-boot'
-  panel.setAttribute('role', 'alert')
-  const title = document.createElement('h1')
-  title.textContent = 'Panda 启动失败'
-  const message = document.createElement('p')
-  message.textContent = '应用界面未能加载，请重试。'
-  const detail = document.createElement('p')
-  detail.textContent = error instanceof Error ? error.message.slice(0, 300) : '页面初始化失败'
-  const retry = document.createElement('button')
-  retry.type = 'button'
-  retry.textContent = '重试'
-  retry.addEventListener('click', () => location.reload())
-  for (const node of [title, message, detail, retry]) panel.appendChild(node)
+  if (!container || !bootPanel) return
   container.textContent = ''
-  container.appendChild(panel)
+  container.appendChild(bootPanel)
+  pandaBootFailed()
 }
 
 async function boot() {
+  // WebView 66–83 reports support for gap in grid but lays flex children flush.
+  const row = document.createElement('div')
+  row.style.cssText = 'position:absolute;display:flex;flex-direction:column;row-gap:1px;visibility:hidden'
+  row.appendChild(document.createElement('div'))
+  row.appendChild(document.createElement('div'))
+  document.body.appendChild(row)
+  if (!row.offsetHeight) document.documentElement.dataset.noFlexGap = ''
+  row.remove()
+
   if (typeof window.ResizeObserver === 'undefined') {
     window.ResizeObserver = (await import('resize-observer-polyfill')).default
   }
@@ -38,9 +37,18 @@ async function boot() {
   const [{ StrictMode, createElement }, { createRoot }, { App }, { installMobileBridge }] = await Promise.all([
     import('react'), import('react-dom/client'), import('../renderer/App'), import('./bridge'),
   ])
-  await installMobileBridge()
+  const bridge = await installMobileBridge()
+  // A high display density can put a full-size Android phone in a 320px
+  // viewport. Use the screen's short side so the keyboard can't change scale.
+  const shortSide = Math.min(screen.width, screen.height)
+  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+  if (bridge.app.platform === 'android' && devicePixelRatio >= 3 && shortSide > 0 && shortSide < 340 && viewport) {
+    const scale = Math.max(0.94, shortSide / 340)
+    document.documentElement.style.setProperty('--viewport-scale', String(scale))
+    viewport.content = viewport.content.replace('initial-scale=1', `initial-scale=${scale}`)
+  }
   root = createRoot(document.getElementById('root')!, {
-    onUncaughtError: error => { queueMicrotask(() => showBootError(error)) },
+    onUncaughtError: () => { queueMicrotask(showBootError) },
   })
   root.render(createElement(StrictMode, null, createElement(App)))
 }

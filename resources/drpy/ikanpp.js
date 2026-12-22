@@ -111,19 +111,59 @@ async function ikanPlay(ctx, entry) {
   return req(joinUrl(ctx.host, entry.path), { headers: { ...headers, Cookie: cookies.join('; ') } });
 }
 
+// 同名作品共用一张搜索卡片，只有当前选中的年份有链接。完整列表在页面分段发送的 initialResults 里。
+function ikanSearchResults(html) {
+  var chunks = [], results = [];
+  var pushes = /<script\b[^>]*>\s*self\.__next_f\.push\(([\s\S]*?)\)\s*;?\s*<\/script>/gi;
+  var match;
+  while ((match = pushes.exec(html))) {
+    try {
+      var chunk = JSON.parse(match[1]);
+      if (chunk[0] === 1 && typeof chunk[1] === 'string') chunks.push(chunk[1]);
+    } catch (_) { /* 忽略非 JSON 脚本，仍可读取卡片。 */ }
+  }
+  chunks.join('').split('\n').forEach(function(record) {
+    if (!record.includes('"initialResults"')) return;
+    try {
+      JSON.parse(record.replace(/^[\da-f]+:/i, ''), function(key, value) {
+        if (key === 'initialResults' && Array.isArray(value)) {
+          for (var row of value) results.push(row);
+        }
+        return value;
+      });
+    } catch (_) { /* 忽略不完整的记录。 */ }
+  });
+  return results;
+}
+
+function ikanPoster(base, path) {
+  try { return path ? joinUrl(base, path) : ''; } catch (_) { return ''; }
+}
+
 async function ikanList(input, ctx) {
   var response = await ctx.fetch(input);
-  var seen = {}, list = [];
+  var cards = new Map();
   var base = response.url || input;
   pdfa(response.content, 'a[href*="/title/ik"]').forEach(function(card) {
     var path = pdfh(card, 'a&&href');
+    var match = path.match(/\/title\/(ik\d+)/);
+    if (!match || cards.has(match[1])) return;
     var name = pdfh(card, 'img&&alt') || pdfh(card, 'a&&title');
-    if (!name || !path || seen[path]) return;
+    if (!name) return;
     if (/^立即播放《.*》$/.test(name)) name = name.slice(5, -1);
-    seen[path] = true;
-    list.push({ vod_id: joinUrl(base, path), vod_name: name, vod_pic: pd(card, 'img&&src', base) });
+    cards.set(match[1], { vod_id: joinUrl(base, path), vod_name: name, vod_pic: ikanPoster(base, pdfh(card, 'img&&src')) });
   });
-  return { page: ctx.page, pagecount: ctx.page, list: list };
+  if (ctx.keyword) {
+    for (var row of ikanSearchResults(response.content)) {
+      if (!row || !/^ik\d+$/.test(row.vod_id) || typeof row.vod_name !== 'string' || !row.vod_name.trim()) continue;
+      var card = cards.get(row.vod_id) || { vod_id: ctx.host + '/title/' + row.vod_id, vod_name: row.vod_name.trim() };
+      card.vod_pic = card.vod_pic || ikanPoster(base, row.vod_pic);
+      card.vod_year = row.vod_year;
+      card.type_name = row.type_name;
+      cards.set(row.vod_id, card);
+    }
+  }
+  return { page: ctx.page, pagecount: ctx.page, list: Array.from(cards.values()) };
 }
 
 function ikanMetadata(html) {

@@ -44,6 +44,7 @@ const bridge: PandaBridge = {
     playbackRules: () => call('playback.rules'),
     prepareSwitch: (id, episode, options) => call('playback.prepareSwitch', id, episode, options),
     acceptSwitch: (id, episode, selectionId, key) => call('playback.acceptSwitch', id, episode, selectionId, key),
+    confirmPlayback: (id, episode, line, key) => call('playback.confirm', id, episode, line, key),
     playbackFrom: (id, episode, source, quality) => call('data.playbackFrom', id, episode, source, quality),
     align: input => call('playback.align', input),
     onHome: callback => subscribe('panda:home', callback),

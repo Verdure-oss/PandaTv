@@ -63,6 +63,15 @@ class DanmuTimelineTest {
         assertEquals(0L, buffer.next(60_000, 0, 1))
     }
 
+    @Test fun prewarmRangeKeepsEqualTimestampsAndExcludesTheNextRange() {
+        val buffer = DanmuBuffer()
+        buffer.store(0, DanmuTrack.parse("""{"comments":[[119,1,0,"甲"],[117,1,0,"之前"],[119,1,0,"乙"]]}"""), 0)
+        buffer.store(120_000, DanmuTrack.parse("""{"comments":[[120,1,0,"丙"],[121,1,0,"之后"]]}"""), 0)
+        assertEquals(listOf("甲", "乙", "丙"), buffer.commentsBetween(119_000, 121_000).map { it.text })
+        assertEquals(listOf("之后"), buffer.commentsBetween(121_000, 122_000).map { it.text })
+        assertTrue(buffer.commentsBetween(120_000, 120_000).isEmpty())
+    }
+
     @Test fun `retries an empty window without pinning the previous source and isolates the next episode`() {
         val buffer = DanmuBuffer()
         val first = DanmuTrack.parse("""{"candidateId":"source1","comments":[[90,1,0,"第一集"]]}""")

@@ -47,7 +47,24 @@ authorityKeyIdentifier = keyid,issuer
     '-keyout', keyPath, '-out', csrPath])
   openssl(['x509', '-req', '-in', csrPath, '-CA', caPath, '-CAkey', caKey, '-CAcreateserial',
     '-sha256', '-days', '2', '-extfile', configPath, '-extensions', 'server', '-out', certPath])
+  const clip = readFileSync(new URL('../e2e/fixtures/cast.mp4', import.meta.url))
   const server = createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (request, response) => {
+    // Match a DRPY CDN that provides an extensionless MP4 as generic bytes.
+    if (request.url === '/clip' && (request.method === 'GET' || request.method === 'HEAD')) {
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
+      const start = range ? Number(range[1]) : 0
+      const end = range?.[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1
+      if (start > end) {
+        response.writeHead(416, { 'Content-Range': 'bytes */' + clip.length }).end()
+        return
+      }
+      response.writeHead(range ? 206 : 200, {
+        'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1, Connection: 'close',
+        ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + clip.length } : {}),
+      }).end(clip.subarray(start, end + 1))
+      return
+    }
     const ok = request.method === 'GET' && request.url === '/'
     response.writeHead(ok ? 200 : 404, { 'Content-Type': 'text/plain', Connection: 'close' })
     response.end(ok ? body : 'not found')

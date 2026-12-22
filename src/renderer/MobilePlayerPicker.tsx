@@ -1,39 +1,38 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../contract/copy'
-import { extra } from '../copy.extra'
-import { Icon } from './components'
+import { dataAttr, Icon } from './components'
 import { isPlayerRotated } from './player-coordinates'
-import { registerBackHandler } from './router'
-
-type LineOption = { value: string; label: string }
+import { useBackHandler } from './router'
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 /**
- * Mobile route picker.
- *
  * Base UI's floating positioner assumes viewport coordinates, while Android
  * fullscreen rotates `.app` in place. A drawer portaled into `.app` uses the
  * same local coordinate space as the rest of the player, stays on the right
  * in every orientation, and gives the list its own scrollable viewport.
  */
-export function MobileLinePicker({
+export function MobilePlayerPicker<Value extends string | number>({
   items,
   value,
   onChange,
   children,
   className = 'btn btn--ghost',
-  label = extra.line,
+  label,
+  compact = false,
+  anchored = false,
   disabled = false,
   onOpenChange,
 }: {
-  items: readonly LineOption[]
-  value: string
-  onChange(value: string): void
+  items: readonly { value: Value; label: string }[]
+  value: Value
+  onChange(value: Value): void
   children: ReactNode
   className?: string
-  label?: string
+  label: string
+  compact?: boolean
+  anchored?: boolean
   disabled?: boolean
   onOpenChange?(open: boolean): void
 }) {
@@ -158,19 +157,29 @@ export function MobileLinePicker({
     applyOffset(target)
   }
 
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      changeOpen(false)
-      return true
-    })
-  }, [open])
+  useBackHandler(open, () => changeOpen(false))
 
   useLayoutEffect(() => {
     if (!open) return
     const scroller = list.current
     const trackElement = track.current
     const active = selected.current
+    const anchor = trigger.current
+    if (anchored && anchor && scroller) {
+      const place = () => {
+        const rect = anchor.getBoundingClientRect()
+        scroller.style.right = clamp(innerWidth - rect.right, 8, innerWidth - scroller.offsetWidth - 8) + 'px'
+        scroller.style.setProperty('--anchor-y', (rect.top + rect.bottom) / 2 + 'px')
+      }
+      place()
+      active?.focus({ preventScroll: true })
+      active?.scrollIntoView({ block: 'nearest' })
+      window.addEventListener('resize', place)
+      return () => {
+        window.removeEventListener('resize', place)
+        if (anchor.isConnected) anchor.focus({ preventScroll: true })
+      }
+    }
     if (scroller && trackElement) {
       offset.current = 0
       const metrics = measure()
@@ -206,7 +215,7 @@ export function MobileLinePicker({
       drag.current = null
       if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true })
     }
-  }, [open])
+  }, [open, anchored])
 
   const host = trigger.current?.closest<HTMLElement>('.app')
     ?? document.querySelector<HTMLElement>('.app')
@@ -225,12 +234,13 @@ export function MobileLinePicker({
     let next = -1
     if (event.key === 'ArrowDown') next = current >= 0 && current < options.length - 1 ? current + 1 : 0
     else if (event.key === 'ArrowUp') next = current > 0 ? current - 1 : options.length - 1
+    else if (anchored && event.key === 'Tab') next = (current + (event.shiftKey ? -1 : 1) + options.length) % options.length
     else if (event.key === 'Home') next = 0
     else if (event.key === 'End') next = options.length - 1
     const option = options[next]
     if (!option) return
     event.preventDefault()
-    option.focus({ preventScroll: true })
+    option.focus({ preventScroll: !anchored })
     revealFocusedOption(option)
   }
 
@@ -303,12 +313,28 @@ export function MobileLinePicker({
     }
   }
 
+  const options = open && items.map(item => {
+    const active = item.value === value
+    return <button ref={active ? selected : undefined} type="button" role="menuitemradio"
+      aria-checked={active} className={anchored ? 'menu__item' : 'line-sheet__item'} key={item.value}
+      data-checked={dataAttr(active)} onClick={() => {
+        changeOpen(false)
+        onChange(item.value)
+      }}>
+      <span className="line-sheet__label">{item.label}</span>
+      {active && <span className="line-sheet__check"><Icon name="check" size="sm" /></span>}
+    </button>
+  })
   return <>
-    <button ref={trigger} type="button" className={className} aria-label={label} aria-haspopup="dialog"
-      aria-expanded={open} disabled={disabled} onClick={() => changeOpen(!open)}>{children}</button>
-    {open && createPortal(<>
+    <button ref={trigger} type="button" className={className} aria-label={label} aria-haspopup={anchored ? 'menu' : 'dialog'}
+      aria-expanded={open} data-popup-open={dataAttr(open)} disabled={disabled} onClick={() => changeOpen(!open)}>{children}</button>
+    {open && anchored && createPortal(<>
+      <div className="line-sheet__scrim settings-menu-scrim" aria-hidden="true" onClick={() => changeOpen(false)} />
+      <div ref={list} className="menu settings-menu" role="menu" aria-label={label} onKeyDown={onKeyDown}>{options}</div>
+    </>, host)}
+    {open && !anchored && createPortal(<>
       <div className="line-sheet__scrim" aria-hidden="true" onClick={() => changeOpen(false)} />
-      <section className="line-sheet" role="dialog" aria-modal="true" aria-label={label} onKeyDown={onKeyDown}>
+      <section className="line-sheet" data-compact={dataAttr(compact)} role="dialog" aria-modal="true" aria-label={label} onKeyDown={onKeyDown}>
         <header className="line-sheet__head">
           <h2 className="line-sheet__title">{label}</h2>
           <button ref={closeButton} type="button" className="icon-btn line-sheet__close" aria-label={t.action.close}
@@ -325,20 +351,7 @@ export function MobileLinePicker({
               event.preventDefault()
               event.stopPropagation()
             }}>
-            <div ref={track} className="line-sheet__track">
-              {items.map(item => {
-                const active = item.value === value
-                return <button ref={active ? selected : undefined} type="button" role="menuitemradio"
-                  aria-checked={active} className="line-sheet__item" key={item.value}
-                  onClick={() => {
-                    changeOpen(false)
-                    onChange(item.value)
-                  }}>
-                  <span className="line-sheet__label">{item.label}</span>
-                  {active && <span className="line-sheet__check"><Icon name="check" size="sm" /></span>}
-                </button>
-              })}
-            </div>
+            <div ref={track} className="line-sheet__track">{options}</div>
           </div>
           <span className="line-sheet__scrollbar" aria-hidden="true"><span ref={scrollThumb} /></span>
         </div>

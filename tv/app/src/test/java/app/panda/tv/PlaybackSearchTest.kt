@@ -11,6 +11,7 @@ import app.panda.tv.playback.PlaybackService
 import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.playback.WorkHints
+import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
 import app.panda.tv.tvbox.TvBoxConfig
@@ -83,6 +84,35 @@ class PlaybackSearchTest {
         assertTrue(playback.resolve(item, 2).url.endsWith("/second/opaque-2.mp4"))
         assertEquals(second.key, playback.sources(item, 2).current)
         assertEquals(listOf("second" to "opaque-1", "second" to "opaque-2"), played)
+    }
+
+    @Test
+    fun drpyRetriesTimeoutOnceAndReportsUnavailableDetailWithoutRetrying() = runBlocking {
+        val site = TvBoxSite("script", "JS", 3, BUNDLED_DRPY_JS_API)
+        var calls = 0
+        var failure = "片源响应超时"
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (++calls == 1) error(failure)
+                return listOf(TvBoxVod("show", item.title, year = "2023", typeName = "电视剧", siteKey = site.key,
+                    playFrom = "主线", playUrl = "第1集\$opaque-1#第2集\$opaque-2"))
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        fun playback() = PlaybackService({ rules }, WarmMediaCache(), customRoutes = routes)
+        assertEquals(2, playback().availability(item).episodes)
+        assertEquals(2, calls)
+        for ((message, expected) in listOf("站点请求失败（HTTP 403）" to Copy.Extra.DRPY_ACCESS_DENIED,
+            "drpy 二级没有返回影片信息" to Copy.Extra.DRPY_MISSING_DETAIL)) {
+            calls = 0
+            failure = message
+            assertEquals(expected, errorOf { playback().availability(item) }.message)
+            assertEquals(1, calls)
+        }
     }
 
     private suspend fun errorOf(block: suspend () -> Unit): Throwable = try {

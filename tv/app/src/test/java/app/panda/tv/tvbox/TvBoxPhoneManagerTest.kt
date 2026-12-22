@@ -405,6 +405,25 @@ class TvBoxPhoneManagerTest {
             assertEquals(400, phone.request("/api/drpy/save", """{"name":"空"}""").first)
             assertEquals(beforeRejected, saved.size)
             assertEquals(2, routes.get().routes.size)
+
+            val script = "\uFEFF// 站点\nconst rule = { title: '手机站', host: 'https://video.example.org' };\n"
+            val payload = Json.stringify(mapOf("name" to "手机上传", "script" to script))
+            assertEquals(401, phone.request("/api/drpy/save", payload, token = null).first)
+            for (bad in listOf(single, "", "https://example.org/route.js", "export default dual({})", "var rule = {")) {
+                assertEquals(400, phone.request("/api/drpy/save", Json.stringify(mapOf("script" to bad))).first)
+            }
+            assertEquals(beforeRejected, saved.size)
+            val upload = Json.parseObject(phone.post("/api/drpy/save", payload))
+            assertEquals("手机上传", upload["name"])
+            val id = requireNotNull(Json.text(upload["id"]))
+            val route = routes.get().routes.single { it.id == id }
+            val site = TvBoxConfigParser.parseDrpy(requireNotNull(route.rawJson)).sites.single()
+            assertEquals("手机站", site.name)
+            assertEquals(script, Json.parseObject(site.ext)["script"])
+            val edit = Json.stringify(mapOf("id" to id, "script" to script.replace("手机站", "新站名")))
+            assertEquals(id, Json.parseObject(phone.post("/api/drpy/save", edit))["id"])
+            assertEquals("新站名", routes.get().routes.single { it.id == id }.name)
+            assertEquals(3, routes.get().routes.size)
         } finally {
             server.stop()
         }

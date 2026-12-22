@@ -43,7 +43,7 @@ internal class CloudDriveLoginDialog(
         else -> emptyList()
     }
     private val status = TextView(activity).apply {
-        text = "在网盘官方页面登录后，点击“完成登录”保存账号。"
+        text = "请在网盘官网登录"
         setTextColor(Color.DKGRAY)
         setPadding(20, 8, 20, 8)
     }
@@ -104,7 +104,7 @@ internal class CloudDriveLoginDialog(
         if (provider == CloudDriveProvider.ALIPAN) {
             val url = browser.url?.let(Uri::parse)
             if (url == null || !allowed(url) || url.host?.endsWith("alipan.com") != true && url.host?.endsWith("aliyundrive.com") != true) {
-                status.text = "请完成登录并进入阿里云盘文件页面。"; return
+                status.text = "登录后请打开阿里云盘文件页"; return
             }
             browser.evaluateJavascript("(function(){try{var raw=localStorage.getItem('token');var token=raw?JSON.parse(raw):{};return token.refresh_token||'';}catch(e){return '';}})()") { value ->
                 val token = runCatching { Json.parse(value) as? String }.getOrNull().orEmpty()
@@ -121,16 +121,16 @@ internal class CloudDriveLoginDialog(
 
     private fun saveCredential(credential: String) {
         if (!CloudDriveScopes.validCredential(provider, credential)) {
-            status.text = "尚未获取到有效登录信息，请完成登录后重试。"; return
+            status.text = "请先完成登录"; return
         }
         saving = true; done.isEnabled = false; setCancelable(false)
-        status.text = "正在验证并保存登录信息…"
+        status.text = "正在验证登录信息"
         Thread({
             val result = runCatching { save(credential) }
             activity.runOnUiThread {
                 if (!isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 saving = false; done.isEnabled = true; setCancelable(true)
-                result.fold(onSuccess = { dismiss() }, onFailure = { status.text = it.message ?: "登录失败，请重试。" })
+                result.fold(onSuccess = { dismiss() }, onFailure = { status.text = "登录失败" })
             }
         }, "panda-cloud-login").apply { isDaemon = true; start() }
     }

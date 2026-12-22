@@ -1,5 +1,6 @@
 import bundled from '../../resources/drpy/official-routes.json'
 import { extra } from '../copy.extra'
+import { BUNDLED_DRPY_JS_API } from './bundled-spiders'
 import { configRow, validatePublicPort } from './custom-route-address'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
 import { isCustomSource, MAX_SITES, parseDrpyRoute, type ParsedDrpyRoute } from './custom-routes'
@@ -52,6 +53,10 @@ export function parseDrpyManifest(text: string): DrpyManifest {
 
 export function isBuiltinDrpy(source: PlaySource): boolean {
   return isCustomSource(source) && source.custom.plugin?.scope === 'official'
+}
+
+export function isDrpy(source: PlaySource): boolean {
+  return source.api === BUNDLED_DRPY_JS_API || isBuiltinDrpy(source)
 }
 
 export const bundledDrpyManifest = JSON.stringify(bundled)

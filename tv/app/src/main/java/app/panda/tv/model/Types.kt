@@ -152,6 +152,8 @@ data class Playback(
     val publicMedia: Boolean = false,
     val builtIn: Boolean = false,
     val mediaHeaderAddress: String? = null,
+    val lineKey: String? = null,
+    val drpy: Boolean = false,
 )
 
 data class HistoryEntry(
@@ -210,6 +212,7 @@ data class SourceOption(
 data class PlaySources(
     val list: List<SourceOption>,
     val current: String? = null,
+    val manual: Boolean = false,
 )
 
 sealed class StateAction {

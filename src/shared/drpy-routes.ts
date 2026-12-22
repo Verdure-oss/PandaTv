@@ -1,8 +1,10 @@
 import { extra } from '../copy.extra'
+import { BUNDLED_DRPY_JS_API } from './bundled-spiders'
 import { routeUrl } from './custom-route-address'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
 import { MAX_SITES, parseDrpyRoute, type CustomSource, type ParsedDrpyRoute, type RoutePool, type RouteRead } from './custom-routes'
 import { bundledDrpyManifest, DRPY_BUILTIN_ID, parseDrpyManifest, type DrpyManifest } from './drpy-manifest'
+import { inspectDrpyScript } from './drpy-script'
 import { sha256Hex } from './hash'
 import { RemoteManifest, type ManifestStorage } from './source-rules'
 
@@ -83,6 +85,22 @@ const MAX_GROUPS = 20
 const MAX_SAVED_BYTES = 16 * 1024 * 1024
 const GROUP_ID = /^[a-f0-9]{24}$/
 const SITE_ID = /^drpy-[a-f0-9]{24}$/
+const SCRIPT_KEY = 'panda-local-script'
+
+function routeConfig(input: string, name: string, requireScript = false): string {
+  if (input.length > MAX_ROUTE_BYTES || new TextEncoder().encode(input).byteLength > MAX_ROUTE_BYTES) {
+    throw new Error(extra.drpyStorageLimit)
+  }
+  const rule = inspectDrpyScript(input)
+  if (!rule) {
+    if (requireScript) throw new Error(extra.drpyScriptFormat)
+    return input
+  }
+  const title = (rule.title || name.trim() || extra.customRouteImported).slice(0, MAX_ROUTE_NAME)
+  const config = JSON.stringify({ key: SCRIPT_KEY, name: title, type: 3, api: BUNDLED_DRPY_JS_API, ext: { script: input } })
+  if (new TextEncoder().encode(config).byteLength > MAX_ROUTE_BYTES) throw new Error(extra.drpyStorageLimit)
+  return config
+}
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? [...new Set(value.filter((entry): entry is string => typeof entry === 'string'))] : []
@@ -248,6 +266,12 @@ export class DrpyRoutes implements DrpyRoutesApi {
     const state = await this.load()
     const group = state.groups.find(entry => entry.id === groupId)
     if (!group) throw new Error(extra.drpyMissing)
+    try {
+      const site = JSON.parse(group.configText)
+      if (site.key === SCRIPT_KEY && site.api === BUNDLED_DRPY_JS_API && typeof site.ext?.script === 'string') {
+        return site.ext.script
+      }
+    } catch { /* Older configurations may contain comments or be Base64 encoded. */ }
     return group.configText
   }
 
@@ -281,15 +305,21 @@ export class DrpyRoutes implements DrpyRoutesApi {
     })
   }
 
-  private download(url: string) {
+  private async download(url: URL, id: string, name: string, requireScript = false) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 18_000)
-    return this.readUrl(new URL(url), { signal: controller.signal }).finally(() => clearTimeout(timer))
+    let response
+    try { response = await this.readUrl(url, { signal: controller.signal }) }
+    catch { throw new Error(extra.drpyNetwork) }
+    finally { clearTimeout(timer) }
+    const baseUrl = response.url.href
+    const config = routeConfig(response.text, name || url.hostname, requireScript || /\.js$/i.test(url.pathname))
+    return { baseUrl, config, parsed: parseDrpyRoute(config, id, baseUrl) }
   }
 
   async upload(name: string, input: string): Promise<DrpyRoutesSnapshot> {
     if (typeof name !== 'string' || name.length > MAX_ROUTE_NAME || typeof input !== 'string' ||
-      !input.trim() || input.length > MAX_ROUTE_BYTES || new TextEncoder().encode(input).byteLength > MAX_ROUTE_BYTES) {
+      !input.trim() || input.length > MAX_ROUTE_BYTES) {
       throw new Error(extra.drpyFormat)
     }
     const value = input.trim()
@@ -298,23 +328,20 @@ export class DrpyRoutes implements DrpyRoutesApi {
       let url: URL
       try { url = routeUrl(value) } catch { throw new Error(extra.customRouteAddress) }
       const id = sha256Hex('drpy-remote\n' + url.href).slice(0, 24)
-      let response
-      try { response = await this.download(url.href) } catch { throw new Error(extra.drpyNetwork) }
-      let parsed: ParsedDrpyRoute
-      try { parsed = parseDrpyRoute(response.text, id, response.url.href) }
-      catch (error) { throw error instanceof Error ? error : new Error(extra.drpyFormat) }
+      const { baseUrl, config, parsed } = await this.download(url, id, name.trim())
       const label = name.trim() || parsed.name || url.hostname
-      return this.change(state => this.upsert(state, id, label, 'remote', url.href, response.url.href, response.text, parsed))
+      return this.change(state => this.upsert(state, id, label, 'remote', url.href, baseUrl, config, parsed))
     }
+    const config = routeConfig(input, name)
     let draft: ParsedDrpyRoute
-    try { draft = parseDrpyRoute(value, 'draft') }
+    try { draft = parseDrpyRoute(config, 'draft') }
     catch (error) { throw error instanceof Error ? error : new Error(extra.drpyFormat) }
     const label = name.trim() || draft.name || extra.customRouteImported
     const id = sha256Hex('drpy-local\n' + label.toLowerCase()).slice(0, 24)
     let parsed: ParsedDrpyRoute
-    try { parsed = parseDrpyRoute(value, id) }
+    try { parsed = parseDrpyRoute(config, id) }
     catch (error) { throw error instanceof Error ? error : new Error(extra.drpyFormat) }
-    return this.change(state => this.upsert(state, id, label, 'local', undefined, undefined, value, parsed))
+    return this.change(state => this.upsert(state, id, label, 'local', undefined, undefined, config, parsed))
   }
 
   private upsert(state: SavedDrpyRoutes, id: string, name: string, kind: 'local' | 'remote', url: string | undefined,
@@ -337,16 +364,13 @@ export class DrpyRoutes implements DrpyRoutesApi {
     const group = initial.groups.find(entry => entry.id === groupId)
     if (!group) throw new Error(extra.drpyMissing)
     if (group.kind !== 'remote' || !group.url) throw new Error(extra.drpyNoRemote)
-    let response
-    try { response = await this.download(group.url) } catch { throw new Error(extra.drpyNetwork) }
-    let parsed: ParsedDrpyRoute
-    try { parsed = parseDrpyRoute(response.text, group.id, response.url.href) }
-    catch (error) { throw error instanceof Error ? error : new Error(extra.drpyFormat) }
+    const script = this.groups.find(entry => entry.id === groupId)?.sites[0]?.key === SCRIPT_KEY
+    const { baseUrl, config, parsed } = await this.download(new URL(group.url), group.id, group.name, script)
     return this.change(state => {
       const latest = state.groups.find(entry => entry.id === groupId)
       if (!latest) throw new Error(extra.drpyMissing)
       if (latest.url !== group.url) throw new Error(extra.customRouteChanged)
-      return this.upsert(state, groupId, latest.name, 'remote', latest.url, response.url.href, response.text, parsed)
+      return this.upsert(state, groupId, latest.name, 'remote', latest.url, baseUrl, config, parsed)
     })
   }
 

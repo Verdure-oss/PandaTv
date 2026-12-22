@@ -3,6 +3,7 @@ import { SPEEDS } from '../contract/constants'
 import { isPlayerRotated } from './player-coordinates'
 
 const HOLD_MS = 400
+const BOOST_HINT_MS = 500
 const MOVE_THRESHOLD = 12
 const DOUBLE_TAP_MS = 280
 const HOLD_RATE = SPEEDS[SPEEDS.length - 1]
@@ -12,6 +13,7 @@ type Contact = {
   element: HTMLVideoElement
   bounds: DOMRect
   rotated: boolean
+  startedPaused: boolean
   x: number
   y: number
   start: number
@@ -34,7 +36,7 @@ type Options = {
 export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onToggle, onSeek }: Options) {
   const contact = useRef<Contact>(undefined)
   const lastTap = useRef<{ time: number; x: number; y: number; timer?: ReturnType<typeof setTimeout> }>(undefined)
-  const [boosting, setBoosting] = useState(false)
+  const [boostPhase, setBoostPhase] = useState<'idle' | 'hint' | 'sustained'>('idle')
   const [preview, setPreview] = useState<{ position: number; delta: number }>()
 
   const clearTap = () => {
@@ -50,7 +52,7 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
     clearTimeout(current.hold)
     if (current.restoreRate !== undefined) {
       current.element.playbackRate = current.restoreRate
-      setBoosting(false)
+      setBoostPhase('idle')
     }
     if (current.target !== undefined) setPreview(undefined)
   }
@@ -61,12 +63,16 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
     const interrupt = (event: globalThis.PointerEvent) => {
       if (!event.isPrimary || event.target !== element) cancel()
     }
+    const onPause = () => {
+      // pause() updates the flag before the queued event. Keep a swipe begun in between.
+      if (!contact.current?.startedPaused) cancel()
+    }
     document.addEventListener('pointerdown', interrupt, true)
     document.addEventListener('visibilitychange', cancel)
     window.addEventListener('pagehide', cancel)
     window.addEventListener('blur', cancel)
     window.addEventListener('resize', cancel)
-    element.addEventListener('pause', cancel)
+    element.addEventListener('pause', onPause)
     element.addEventListener('emptied', cancel)
     return () => {
       cancel()
@@ -75,7 +81,7 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
       window.removeEventListener('pagehide', cancel)
       window.removeEventListener('blur', cancel)
       window.removeEventListener('resize', cancel)
-      element.removeEventListener('pause', cancel)
+      element.removeEventListener('pause', onPause)
       element.removeEventListener('emptied', cancel)
     }
   }, [enabled, video])
@@ -86,7 +92,7 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
     clearTimeout(lastTap.current?.timer)
     const current: Contact = {
       element, pointer: event.pointerId, bounds: element.getBoundingClientRect(),
-      rotated: isPlayerRotated(element),
+      rotated: isPlayerRotated(element), startedPaused: element.paused,
       x: event.clientX, y: event.clientY, start: element.currentTime, time: Date.now(),
     }
     contact.current = current
@@ -98,7 +104,8 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
       // Only override the live element. Saved speed and adaptive speed stay independent.
       current.restoreRate = element.playbackRate
       element.playbackRate = HOLD_RATE
-      setBoosting(true)
+      setBoostPhase('hint')
+      current.hold = setTimeout(() => setBoostPhase('sustained'), BOOST_HINT_MS)
     }, HOLD_MS)
   }
 
@@ -150,7 +157,8 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
   }
 
   return {
-    boosting, preview, holdRate: HOLD_RATE,
+    boosting: boostPhase !== 'idle', showBoostHint: boostPhase === 'hint',
+    preview, holdRate: HOLD_RATE,
     handlers: {
       onPointerDown, onPointerMove, onPointerUp, onPointerCancel: cancel,
       onLostPointerCapture: () => { if (contact.current) cancel() },

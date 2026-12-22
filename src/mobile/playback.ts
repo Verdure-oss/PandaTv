@@ -20,7 +20,7 @@ import {
   parseLines,
   positionalKeys,
   qualityRank,
-  runOf,
+  matchedLines,
   sameIssue,
   workTerms,
   type Episode,
@@ -40,7 +40,7 @@ import { resolveAlignmentConfig, resolveBudgetConfig, resolveBufferConfig, resol
 import { createMediaProxy, getNativeConfigSync, proxyFetch, registerPlaylist } from './native-bridge'
 import { nativeMediaUrl } from '../shared/tvbox-service'
 import { readRoute } from './custom-routes'
-import { EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, type LocalSpiders } from '../shared/local-spiders'
+import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, type LocalSpiders } from '../shared/local-spiders'
 import { mobileSourceRules } from './source-rules'
 import { checkAbort, consume, deadline } from './cancellation'
 import { jsonBytes, MemoryCache } from './memory-cache'
@@ -49,7 +49,7 @@ import { MobilePlaybackState, type MobilePlaybackCalibration } from './playback-
 import { beginPlaybackMetric } from '../shared/playback-metrics'
 import { episodeCatalogueNumbers, episodeCatalogueReference } from '../shared/episode-catalogue'
 import { matchesPlaybackLine, playbackLineKey, playbackSourceChoices, playbackSourceKey } from '../shared/playback-sources'
-import { isBuiltinDrpy } from '../shared/drpy-manifest'
+import { isBuiltinDrpy, isDrpy } from '../shared/drpy-manifest'
 
 interface Candidate {
   source: PlaySource
@@ -58,6 +58,7 @@ interface Candidate {
   lines: Line[]
   dubbed: boolean
   weak: boolean
+  categoryFallback?: boolean
   metadataMissing: boolean
 }
 
@@ -65,7 +66,7 @@ interface CatalogueResult {
   items: Candidate[]
   single: boolean
   failed: boolean
-  defaultRulesError?: Error
+  catalogueError?: Error
   totalEpisodes?: number
 }
 
@@ -88,7 +89,6 @@ interface PreparedOption {
   mediaSeconds?: number
   format: Playback['format']
   shown?: Quality
-  lineKey: string
   publish(signal: AbortSignal): Promise<Playback>
 }
 
@@ -99,6 +99,7 @@ interface ResolveOptions {
   tryCooledLast?: boolean
   failure?: 'probe' | 'stall'
   from?: string
+  automatic?: boolean
   episodeKey?: string
   failedCandidates?: string[]
 }
@@ -117,9 +118,11 @@ const CATALOGUE_WEAK_GRACE_MS = 2_500
 const CATALOGUE_UPDATE_MS = 250
 const CATALOGUE_TIMEOUT_MS = 9_000
 const CATALOGUE_CONCURRENCY = 6
-const BUILTIN_DRPY_CATALOGUE_WAIT_MS = CATALOGUE_TIMEOUT_MS
-const BUILTIN_DRPY_PROBE_MS = 7_000
-const BUILTIN_DRPY_CANDIDATE_PROBE_MS = 6_000
+// The built-in DRPY spider performs several sequential requests (search, detail, session, play)
+// on a phone connection; a tight budget made it lose the priority race to third-party lines.
+const BUILTIN_DRPY_CATALOGUE_WAIT_MS = 12_000
+const BUILTIN_DRPY_PROBE_MS = 12_000
+const BUILTIN_DRPY_CANDIDATE_PROBE_MS = 10_000
 const STARTUP_PROBE_MS = 9_000
 const CANDIDATE_PROBE_MS = 6_500
 const JS_PLUGIN_STARTUP_PROBE_MS = 20_000
@@ -205,6 +208,11 @@ class TransientMediaProbeError extends Error {
   constructor() { super(extra.sourceUnavailable) }
 }
 
+function transientFailure(error: unknown) {
+  return error instanceof TransientMediaProbeError || (error instanceof Error &&
+    /网络请求失败|请求超时|片源响应超时|HTTP (?:408|429|5\d\d)|Failed to fetch|timed out|timeout|connection reset|network (?:error|request failed)/i.test(error.message))
+}
+
 async function probeMedia(option: PreparedOption, signal: AbortSignal) {
   const limit = option.format === 'mp4' ? 16 * 1024 : 128 * 1024
   const started = performance.now()
@@ -282,10 +290,12 @@ export class MobilePlaybackService {
   private readonly catalogueFlights = new Map<string, Promise<Catalogue>>()
   private readonly playbacks = new MemoryCache<{ playback: Playback; playlistRevision?: number }>(48, 512 * 1024)
   private readonly playbackFlights = new Map<string, { result: Promise<Playback>; manual: boolean }>()
-  private readonly selectedSource = new MemoryCache<string>(512, 128 * 1024)
-  private readonly selectedLines = new MemoryCache<string>(512, 128 * 1024)
-  private readonly playbackLines = new WeakMap<Playback, string>()
-  private readonly pendingSelections = new Map<string, { id: number; sourceKey: string | undefined; lineKey?: string }>()
+  private readonly selected = new MemoryCache<{ source: string; line?: string; preference?: string }>(512, 256 * 1024)
+  private readonly confirmedLines = new MemoryCache<string>(256, 128 * 1024)
+  private readonly preferred = new MemoryCache<string>(256, 128 * 1024)
+  private readonly pendingSelections = new Map<string, {
+    id: number; workId: string; sourceKey?: string; lineKey?: string; from?: string; automatic?: boolean
+  }>()
   private readonly catalogueListeners = new Set<(id: string) => void>()
   private poolSignal?: AbortSignal
   private nextSelectionId = 1
@@ -308,8 +318,9 @@ export class MobilePlaybackService {
     if (this.poolSignal !== pool.signal) {
       this.poolSignal = pool.signal
       this.clearCatalogues()
-      this.selectedSource.clear()
-      this.selectedLines.clear()
+      this.selected.clear()
+      this.confirmedLines.clear()
+      this.preferred.clear()
       this.pendingSelections.clear()
     }
     return pool
@@ -364,24 +375,38 @@ export class MobilePlaybackService {
     const matched: Candidate[] = []
     const seenVod = new Set<string>()
     let failed = false
+    let transient = false
+    let issue: string | undefined
 
-    const apiUrl = `${source.api}${source.api.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(term)}`
+    const readBuiltin = async (param: 'wd' | 'ids', value: string) => {
+      const url = new URL(source.api)
+      url.searchParams.set('ac', 'detail')
+      url.searchParams.set(param, value)
+      const res = await proxyFetch(url.href, { headers: PLAYBACK_HEADERS, timeoutMs: 6500, publicOnly: true, signal })
+      if (res.status < 200 || res.status >= 300) throw new Error(extra.sourceUnavailable)
+      return JSON.parse(res.text) as { list?: RawVod[] }
+    }
     try {
       const parsed = isCustomSource(source)
         ? await readCustomCatalogue(source, readRoute, { wd: term, pg: '1' }, signal, this.spiders)
-        : await proxyFetch(apiUrl, { headers: PLAYBACK_HEADERS, timeoutMs: 6500, publicOnly: true, signal })
-          .then(res => {
-            if (res.status < 200 || res.status >= 300) throw new Error(extra.sourceUnavailable)
-            return JSON.parse(res.text) as { list?: RawVod[] }
-          })
+        : await readBuiltin('wd', term)
       if (!Array.isArray(parsed.list)) throw new Error(extra.sourceUnavailable)
       let detailRequests = 0
       for (let raw of parsed.list) {
         const vodId = String(raw.vod_id ?? '')
         if (!vodId || seenVod.has(vodId) || excluded.has(vodId)) continue
         let hit = matchRecord(item, raw, hints)
-        if (isCustomSource(source) && ((hit && !raw.vod_play_url) || needsCustomDetail(item, raw, hints.aliases)) && detailRequests++ < 4) {
-          const exact = await readCustomDetail(source, readRoute, raw, signal, this.spiders).catch(() => { failed = true; return undefined })
+        const missingDetail = hit && !raw.vod_play_url
+        if ((missingDetail || isCustomSource(source) && needsCustomDetail(item, raw, hints.aliases)) && detailRequests++ < 4) {
+          const detail = isCustomSource(source)
+            ? readCustomDetail(source, readRoute, raw, signal, this.spiders)
+            : readBuiltin('ids', vodId).then(result => result.list?.find(row => String(row.vod_id) === vodId))
+          const exact = await detail.catch(error => {
+            failed = true
+            transient ||= transientFailure(error)
+            issue ??= drpyCatalogueError(error)
+            return undefined
+          })
           if (!exact) continue
           raw = exact
           hit = matchRecord(item, raw, hints)
@@ -389,7 +414,7 @@ export class MobilePlaybackService {
         if (!hit) continue
         const rawLines = isCustomSource(source) ? customLines(source, raw)
           : parseLines(String(raw.vod_play_from ?? ''), String(raw.vod_play_url ?? ''))
-        const lines = hit.range ? rawLines.flatMap(l => { const r = runOf(l, hit.range!); return r ? [r] : [] }) : rawLines
+        const lines = matchedLines(hit, rawLines, hints.totalEpisodes)
         if (!lines.length) continue
         seenVod.add(vodId)
         matched.push({
@@ -398,22 +423,25 @@ export class MobilePlaybackService {
           vodId,
           lines: lines.map(orderMixedEpisodes),
           dubbed: /(?:国语|粤语|英语|日语|韩语)/.test(String(raw.vod_name ?? '')),
-          weak: Boolean(hit.weak) || isCustomSource(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
+          categoryFallback: hit.requiresEpisodes,
+          weak: Boolean(hit.weak) || isCustomSource(source) && !isBuiltinDrpy(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
           metadataMissing: isCustomSource(source) && (!Number.parseInt(String(raw.vod_year ?? ''), 10) || !classifySourceType(raw.type_name ?? '')),
         })
       }
-    } catch {
+    } catch (error) {
       failed = true
+      transient ||= transientFailure(error)
+      issue ??= drpyCatalogueError(error)
     }
     finish(signal.aborted ? 'cancelled' : failed ? 'failed' : matched.length ? 'ready' : 'rejected',
       { reason: failed ? 'catalogue-unavailable' : matched.length ? undefined : 'no-match' })
-    return { items: matched, failed: failed || signal.aborted }
+    return { items: matched, failed: failed || signal.aborted, transient, issue }
   }
 
   private async searchSources(sources: PlaySource[], rules: SourceRules, item: MediaItem, hints: WorkHints, pool: RoutePool, onAnswer: (items: Candidate[]) => void) {
     checkRoutePool(pool)
     const terms = workTerms(item.title, hints.aliases).slice(0, 3)
-    if (!terms.length || !sources.length) return { items: [], failed: false }
+    if (!terms.length || !sources.length) return { items: [], failed: false, issues: [] }
     const custom = sources.some(isCustomSource)
     const expires = performance.now() + CATALOGUE_TIMEOUT_MS
     const budget = custom ? undefined : deadline(pool.signal, CATALOGUE_TIMEOUT_MS)
@@ -422,6 +450,7 @@ export class MobilePlaybackService {
     const found = new Map<PlaySource, Candidate[]>()
     const catalogueFailures = new Set<PlaySource>()
     let next = 0, failed = false
+    const issues: string[] = []
     const worker = async () => {
       while (next < queue.length && !signal.aborted) {
         const index = next++
@@ -432,12 +461,18 @@ export class MobilePlaybackService {
         const slice = custom ? deadline(signal, siteBudget) : rules.sources.length && waves > 1
           ? deadline(signal, Math.max(1, Math.floor((expires - performance.now()) / waves))) : undefined
         try {
-          const result = await this.querySource(source, rules, item, hints, terms[term]!, slice?.signal ?? signal)
+          const requestSignal = slice?.signal ?? signal
+          let result = await this.querySource(source, rules, item, hints, terms[term]!, requestSignal)
+          if (isDrpy(source) && !result.items.length && result.transient && !result.issue && !requestSignal.aborted) {
+            result = await this.querySource(source, rules, item, hints, terms[term]!, requestSignal)
+          }
           failed ||= result.failed
           if (result.failed && !signal.aborted) catalogueFailures.add(source)
           if (result.items.length) {
             found.set(source, result.items)
             onAnswer(result.items)
+          } else if (result.issue) {
+            issues.push(result.issue)
           } else if (term + 1 < terms.length) {
             queue.push({ source, term: term + 1 })
           }
@@ -450,7 +485,7 @@ export class MobilePlaybackService {
       if (!signal.aborted && !this.closed) for (const source of catalogueFailures) {
         if (!found.has(source)) this.playbackState?.health.recordFailure(source.key, 'catalogue', item.id, 1)
       }
-      return { items: sources.flatMap(source => found.get(source) ?? []), failed: signal.aborted || failed }
+      return { items: sources.flatMap(source => found.get(source) ?? []), failed: signal.aborted || failed, issues }
     } finally {
       budget?.dispose()
     }
@@ -467,9 +502,9 @@ export class MobilePlaybackService {
     if (inflight) return inflight
 
     const task = Promise.resolve().then(async (): Promise<Catalogue> => {
-      let defaultRulesError: Error | undefined
+      let catalogueError: Error | undefined
       const defaultRules = pool.builtInEnabled ? this.sourceRules.load(retry).catch(error => {
-        defaultRulesError = error instanceof Error ? error : new Error(extra.defaultSourcesUnavailable)
+        catalogueError = error instanceof Error ? error : new Error(extra.defaultSourcesUnavailable)
         return EMPTY_SOURCE_RULES
       }) : Promise.resolve(EMPTY_SOURCE_RULES)
       const [item] = await Promise.all([this.douban.subject(id), this.loadState()])
@@ -493,8 +528,8 @@ export class MobilePlaybackService {
       const rank = (items: Candidate[]) => {
         // A nearby release year or alias can describe another adaptation. Missing
         // category metadata does not invalidate an exact title and release year.
-        const candidates = items.some(candidate => !candidate.weak) ? items.filter(candidate => !candidate.weak) : [...items]
-        return candidates.sort((a, b) => Number(isBuiltinDrpy(b.source)) - Number(isBuiltinDrpy(a.source)) ||
+        const candidates = items.some(candidate => !candidate.weak) ? items.filter(candidate => !candidate.weak || candidate.categoryFallback) : [...items]
+        return candidates.sort((a, b) => Number(a.weak) - Number(b.weak) || Number(isBuiltinDrpy(b.source)) - Number(isBuiltinDrpy(a.source)) ||
           Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
       }
       const got: Candidate[] = []
@@ -596,7 +631,7 @@ export class MobilePlaybackService {
       }
       const official = officialSources.length
         ? this.searchSources(officialSources, EMPTY_SOURCE_RULES, item, hints, pool, onOfficialAnswer)
-        : Promise.resolve({ items: [], failed: false })
+        : Promise.resolve({ items: [], failed: false, issues: [] })
       if (officialSources.length) void official.then(finishOfficial, finishOfficial)
       const custom = this.searchSources(otherSources, EMPTY_SOURCE_RULES, item, hints, pool, onAnswer)
       const builtIn = defaultRules.then(rules =>
@@ -604,8 +639,12 @@ export class MobilePlaybackService {
       const complete = Promise.all([builtIn, custom, official]).then(groups => {
         checkRoutePool(pool)
         const items = groups.flatMap(group => group.items)
+        const issues = groups.flatMap(group => group.issues)
+        if (!pool.builtInEnabled && issues.length === pool.sources.length && issues.every(issue => issue === issues[0])) {
+          catalogueError = new Error(issues[0])
+        }
         return { items: first?.length === items.length ? first : rank(items), single,
-          failed: groups.some(group => group.failed) || Boolean(defaultRulesError), defaultRulesError, totalEpisodes: meta?.totalEpisodes }
+          failed: groups.some(group => group.failed) || Boolean(catalogueError), catalogueError, totalEpisodes: meta?.totalEpisodes }
       }).finally(() => { clearTimeout(timer); clearTimeout(updateTimer) })
       void complete.catch(() => {})
       const result = await Promise.race([early, complete])
@@ -663,8 +702,8 @@ export class MobilePlaybackService {
       checkRoutePool(pool)
       available = this.catalogueAvailability(result)
     }
-    if (result.defaultRulesError && (!result.items.length || (preferredEpisode !== undefined || episodeKey !== undefined) &&
-      !this.optionsForEpisode(result, preferredEpisode ?? 1, episodeKey).length)) throw result.defaultRulesError
+    if (result.catalogueError && (!result.items.length || (preferredEpisode !== undefined || episodeKey !== undefined) &&
+      !this.optionsForEpisode(result, preferredEpisode ?? 1, episodeKey).length)) throw result.catalogueError
     return available
   }
 
@@ -747,16 +786,21 @@ export class MobilePlaybackService {
       options = this.optionsForEpisode(result, episode, episodeKey)
     }
     checkRoutePool(pool)
-    if (!options.length && result.defaultRulesError) throw result.defaultRulesError
     const selKey = selectionKey(id, episode, episodeKey)
-    const selected = this.selectedSource.get(selKey)
-    const choices = playbackSourceChoices(options, selected, this.selectedLines.get(selKey))
-    return { ...choices, current: choices.current ?? (selected ? undefined : choices.list[0]?.key) }
+    const preferred = this.preferred.get(id)
+    if (!preferred && !options.length && result.catalogueError) throw result.catalogueError
+    const last = this.selected.get(selKey)
+    const selected = last?.preference === preferred ? last : undefined
+    const choices = playbackSourceChoices(options, selected?.source, selected?.line)
+    return preferred ? { ...choices, manual: true } : choices
   }
 
   private async prepareOption(opt: ResolvedOption, quality: Quality, pool: RoutePool, signal = pool.signal): Promise<PreparedOption> {
     const custom = isCustomSource(opt.source) ? opt.source : undefined
-    const sourceFields = { sourceKey: opt.source.key, candidateId: opt.candidateId, builtIn: !custom }
+    const sourceFields = {
+      sourceKey: opt.source.key, candidateId: opt.candidateId, builtIn: !custom,
+      builtinDrpy: isBuiltinDrpy(opt.source), drpy: isDrpy(opt.source), lineKey: playbackLineKey(opt.source.key, opt.lineName),
+    }
     const resolved = custom ? await resolveCustomEpisode(custom, opt.episode, readRoute, signal, this.spiders) : undefined
     const target = resolved ?? opt.episode
     checkRoutePool(pool)
@@ -772,14 +816,16 @@ export class MobilePlaybackService {
     const wrapMedia = (url: URL) => {
       const address = mediaAddress(url.href)
       if (proxy?.origin !== address.origin) {
-        proxy = { origin: address.origin, wrap: createMediaProxy(referer, scopedHeaders(address), nativeBase) }
+        proxy = {
+          origin: address.origin,
+          wrap: createMediaProxy(referer, scopedHeaders(address), nativeBase, target.format),
+        }
       }
       return proxy.wrap(address.href)
     }
     if (target.format === 'mp4') {
       const url = wrapMedia(new URL(target.url))
       return {
-        lineKey: playbackLineKey(opt.source.key, opt.lineName),
         firstMedia: url,
         format: 'mp4',
         publish: async () => ({ ...sourceFields, url, format: 'mp4', quality, durationSource: 'missing' }),
@@ -796,6 +842,7 @@ export class MobilePlaybackService {
       })
       // Older WebViews can complete a fetch after its signal has been aborted.
       checkAbort(requestSignal)
+      if (res.status === 408 || res.status === 429 || res.status >= 500) throw new TransientMediaProbeError()
       if (res.status < 200 || res.status >= 300 || !res.text.trimStart().startsWith('#EXTM3U')) throw new Error(extra.sourceUnavailable)
       return { text: res.text, url: mediaAddress(res.url || url) }
     }
@@ -862,7 +909,6 @@ export class MobilePlaybackService {
     const duration = tags.find(line => line.startsWith('#EXTINF:'))?.slice(8).split(',')[0]
     const range = tags.find(line => line.startsWith('#EXT-X-BYTERANGE:'))
     return {
-      lineKey: playbackLineKey(opt.source.key, opt.lineName),
       firstMedia: wrapMedia(new URL(lines[first]!, manifest.url)),
       mediaRange: range ? hlsFirstByteRange(range.slice('#EXT-X-BYTERANGE:'.length)) : undefined,
       mediaSeconds: duration ? Number(duration) : undefined,
@@ -930,17 +976,13 @@ export class MobilePlaybackService {
   }
 
   private publishOption(option: PreparedOption, signal: AbortSignal): Promise<Playback> {
-    if (option.format !== 'hls') return option.publish(signal).then(playback => {
-      this.playbackLines.set(playback, option.lineKey)
-      return playback
-    })
+    if (option.format !== 'hls') return option.publish(signal)
     // Native playlist stores are bounded. Keep each batch contiguous so its
     // master cannot point to renditions evicted by another batch.
     const task = this.playlistPublishes.then(async () => {
       checkAbort(signal)
       const revision = ++this.playlistRevision
       const playback = await option.publish(signal)
-      this.playbackLines.set(playback, option.lineKey)
       this.registeredAt.set(playback, revision)
       return playback
     })
@@ -970,9 +1012,10 @@ export class MobilePlaybackService {
     const ready: Array<{ source: PlaySource; prepared: PreparedOption; score: DeliveryScore; elapsed: number }> = []
     const enough = Math.min(qualityRank[quality], qualityRank['1080P'])
     const probeCandidate = async (candidate: ResolvedOption) => {
-      const attempt = deadline(budget.signal, preferSourcePriority
+      const timeout = preferSourcePriority
         ? Math.min(candidateProbeMs(candidate.source), BUILTIN_DRPY_CANDIDATE_PROBE_MS)
-        : candidateProbeMs(candidate.source))
+        : candidateProbeMs(candidate.source)
+      let attempt = deadline(budget.signal, timeout)
       const started = performance.now()
       try {
         for (let trial = 0; trial < 2; trial++) {
@@ -1001,6 +1044,12 @@ export class MobilePlaybackService {
             if (error instanceof EpisodeLoginRequiredError) {
               loginRequired.add(candidate.source.key)
               break
+            }
+            const retryable = attempt.signal.aborted ? !preferSourcePriority && options.length === 1 : transientFailure(error)
+            if (trial === 0 && !budget.signal.aborted && isDrpy(candidate.source) && retryable) {
+              attempt.dispose()
+              attempt = deadline(budget.signal, timeout)
+              continue
             }
             if (!budget.signal.aborted && !attempt.signal.aborted) this.recordResult(candidate.source.key, false, workId, episode, undefined, undefined, failureKind)
             // A native capability can expire while its first segment is requested. Resolve it
@@ -1157,17 +1206,20 @@ export class MobilePlaybackService {
     const selectionId = this.nextSelectionId++
     const finish = beginPlaybackMetric('resolve', { workId: id, episode })
     const key = selectionKey(id, episode, options.episodeKey)
-    const previous = this.selectedSource.get(key)
-    if (options.retry && previous) state.health.recordFailure(previous, options.failure ?? 'probe', id, episode)
+    const preferred = options.automatic ? undefined : this.preferred.get(id)
+    const previous = this.selected.get(key)
+    if (options.retry && previous && previous.preference === preferred && options.failure) {
+      state.health.recordFailure(previous.source, options.failure, id, episode)
+    }
     this.pendingSelections.delete(key)
-    this.pendingSelections.set(key, { id: selectionId, sourceKey: undefined })
+    this.pendingSelections.set(key, { id: selectionId, workId: id, from: options.from, automatic: options.automatic })
     while (this.pendingSelections.size > 512) this.pendingSelections.delete(this.pendingSelections.keys().next().value!)
     try {
-      const result = await this.resolveCachedEpisode(id, episode, options, pool)
+      const result = await this.resolveCachedEpisode(id, episode, options, pool, preferred)
       finish('ready', { sourceKey: result.sourceKey, format: result.format })
       checkRoutePool(pool)
       const current = this.pendingSelections.get(key)
-      if (current?.id === selectionId) { current.sourceKey = result.sourceKey; current.lineKey = this.playbackLines.get(result) }
+      if (current?.id === selectionId) { current.sourceKey = result.sourceKey; current.lineKey = result.lineKey }
       return { ...result, selectionId }
     } catch (error) {
       finish('failed')
@@ -1182,31 +1234,59 @@ export class MobilePlaybackService {
     const pending = this.pendingSelections.get(key)
     if (pending?.id !== selectionId || !pending.sourceKey) return false
     this.pendingSelections.delete(key)
-    this.selectedSource.set(key, pending.sourceKey, jsonBytes([key, pending.sourceKey]))
-    if (pending.lineKey) this.selectedLines.set(key, pending.lineKey, jsonBytes([key, pending.lineKey]))
-    else this.selectedLines.delete(key)
+    if (pending.from || pending.automatic) {
+      this.confirmedLines.delete(id)
+      if (pending.from) this.preferred.set(id, pending.from, jsonBytes([id, pending.from]))
+      else this.preferred.delete(id)
+      // A prefetch started before this choice must not publish its old winner later.
+      for (const [other, proposal] of this.pendingSelections) {
+        if (proposal.workId === id && (proposal.id < selectionId || (!proposal.from && !proposal.automatic))) {
+          this.pendingSelections.delete(other)
+        }
+      }
+    }
+    const selected = { source: pending.sourceKey, line: pending.lineKey, preference: this.preferred.get(id) }
+    this.selected.set(key, selected, jsonBytes([key, selected]))
     return true
   }
 
-  private resolveCachedEpisode(id: string, episode: number, options: ResolveOptions, pool: RoutePool): Promise<Playback> {
-    const key = JSON.stringify([id, options.episodeKey ?? episode, options.quality])
+  async confirmPlayback(id: string, episode: number, line: string, episodeKey?: string) {
+    await this.updateSourcePool()
+    if (this.preferred.get(id) || this.selected.get(selectionKey(id, episode, episodeKey))?.line !== line || this.confirmedLines.get(id) === line) return
+    this.confirmedLines.set(id, line, jsonBytes([id, line]))
+    for (const [key, proposal] of this.pendingSelections) {
+      if (proposal.workId === id && !proposal.from && !proposal.automatic) this.pendingSelections.delete(key)
+    }
+  }
+
+  private resolveCachedEpisode(id: string, episode: number, options: ResolveOptions, pool: RoutePool, preferred?: string): Promise<Playback> {
+    const requested = options.from ?? preferred
+    const keep = requested || options.automatic || options.userRetry ? undefined
+      : options.failure && options.failedCandidates ? this.selected.get(selectionKey(id, episode, options.episodeKey))?.line : this.confirmedLines.get(id)
+    const key = JSON.stringify([id, options.episodeKey ?? episode, options.quality, preferred, keep])
+    const resolve = () => this.resolveEpisode(id, episode, { ...options, from: requested }, pool, keep)
     const cached = this.playbacks.get(key)
     const cachedSourceCooled = Boolean(cached?.playback.sourceKey && options.tryCooledLast &&
       this.playbackState?.health.rankFor(cached.playback.sourceKey, id).cooled)
-    if (options.from || options.retry || options.failedCandidates?.length || cachedSourceCooled) {
+    if (options.from || options.automatic || options.retry || options.failedCandidates?.length || cachedSourceCooled) {
       this.playbacks.delete(key)
       this.playbackFlights.delete(key)
-      return this.resolveEpisode(id, episode, options, pool)
+      return resolve()
     }
     if (cached && (cached.playlistRevision === undefined || cached.playlistRevision === this.playlistRevision)) {
-      return Promise.resolve(cached.playback)
+      // An earlier prefetch may have fallen back before the official catalogue
+      // arrived, or while its media was temporarily unavailable.
+      const catalogue = this.catalogues.get(id)
+      const recheckOfficial = !preferred && !keep && !cached.playback.builtinDrpy && pool.sources.some(isBuiltinDrpy) &&
+        (!catalogue || this.optionsForEpisode(catalogue, episode, options.episodeKey).some(opt => isBuiltinDrpy(opt.source)))
+      if (!recheckOfficial) return Promise.resolve(cached.playback)
+      this.playbacks.delete(key)
     }
     const pending = this.playbackFlights.get(key)
     const manual = Boolean(options.tryCooledLast)
     if (pending && (!manual || pending.manual)) return pending.result
     // A tap can arrive during the next-episode prefetch. Reuse a successful
     // prefetch, but give the new selection its own attempt if that prefetch fails.
-    const resolve = () => this.resolveEpisode(id, episode, options, pool)
     const attempt = pending ? pending.result.catch(error => {
       if (pool.signal.aborted || this.playbackFlights.get(key)?.result !== task) throw error
       return resolve()
@@ -1222,18 +1302,22 @@ export class MobilePlaybackService {
     return task
   }
 
-  private async resolveEpisode(id: string, episode: number, options: ResolveOptions, pool: RoutePool): Promise<Playback> {
+  private async resolveEpisode(id: string, episode: number, options: ResolveOptions, pool: RoutePool, keep?: string): Promise<Playback> {
     const resolvedAt = performance.now()
     let catalogue = await this.catalogue(id, pool, options.userRetry)
     checkRoutePool(pool)
     const { from, quality } = options
-    const hasBuiltinDrpy = !from && pool.sources.some(isBuiltinDrpy)
-    if (hasBuiltinDrpy && catalogue.builtinDrpy) {
-      const healthyOfficial = pool.sources.some(source => isBuiltinDrpy(source) &&
-        (options.userRetry || !this.playbackState?.health.rankFor(source.key, id).cooled))
+    // A failed address is excluded below. Other DRPY mirrors still get first refusal.
+    const eligibleSource = (source: PlaySource) => options.userRetry || isBuiltinDrpy(source) ||
+      !this.playbackState?.health.rankFor(source.key, id).cooled
+    while (keep && catalogue.complete && !catalogue.items.some(item => item.source.key === playbackSourceKey(keep))) {
+      catalogue = await this.nextCatalogue(id, catalogue, pool.signal)
+      checkRoutePool(pool)
+    }
+    if (!from && !keep && catalogue.builtinDrpy && pool.sources.some(source => isBuiltinDrpy(source) && eligibleSource(source))) {
       const waitUntil = Math.min(catalogue.builtinDrpy.waitUntil, resolvedAt + BUILTIN_DRPY_CATALOGUE_WAIT_MS + BUILTIN_DRPY_PROBE_MS)
       const waitMs = waitUntil - performance.now()
-      if (healthyOfficial && waitMs > 0) {
+      if (waitMs > 0) {
         const wait = deadline(pool.signal, waitMs)
         try {
           const snapshot = await consume(catalogue.builtinDrpy.ready, wait.signal)
@@ -1265,47 +1349,41 @@ export class MobilePlaybackService {
 
     let lastError: unknown
     let result: Catalogue = catalogue
-    const tryOptions = async (list: ResolvedOption[], allowCooled = false) => {
+    const tryOptions = async (list: ResolvedOption[], allowCooled = false, limitMs?: number) => {
       const untried = (candidates: ResolvedOption[]) => candidates.filter(opt => !tried.has(opt.candidateId) && !loginRequired.has(opt.source.key) &&
-        (from || !failed.has(opt.candidateId)) &&
-        (from || options.userRetry || allowCooled || !this.playbackState?.health.rankFor(opt.source.key, id).cooled))
+        !failed.has(opt.candidateId) &&
+        (from || allowCooled || eligibleSource(opt.source)))
       const eligible = untried(list)
       if (!eligible.length) return
+      const priority = !from && !allowCooled ? eligible.filter(opt => isBuiltinDrpy(opt.source)) : []
       if (probe) {
         const runProbe = async (candidates: ResolvedOption[], preferSourcePriority = false, budgetMs?: number) => {
           if (!candidates.length) return
           for (const opt of candidates) tried.add(opt.candidateId)
-          const onCatalogue = result.complete && !preferSourcePriority ? (updated: Catalogue) => {
+          const onCatalogue = result.complete && !preferSourcePriority && !allowCooled ? (updated: Catalogue) => {
             const added = untried(forEpisode(updated))
             for (const opt of added) tried.add(opt.candidateId)
             return added
           } : undefined
           try {
             return await this.probeStartup(candidates, quality, pool, budget.signal, id, episode, loginRequired, onCatalogue,
-              preferSourcePriority ? { preferSourcePriority: true, budgetMs } : {})
+              { preferSourcePriority, budgetMs: budgetMs ?? limitMs })
           } catch (error) {
             checkRoutePool(pool)
             if (!budget.signal.aborted) lastError = error
           }
         }
-        if (!from && !allowCooled) {
-          const priority = eligible.filter(opt => isBuiltinDrpy(opt.source) &&
-            !this.playbackState?.health.rankFor(opt.source.key, id).cooled)
-          if (priority.length) {
-            const found = await runProbe(priority, true, BUILTIN_DRPY_PROBE_MS)
-            if (found) return found
-          }
+        if (priority.length) {
+          const found = await runProbe(priority, true, BUILTIN_DRPY_PROBE_MS)
+          if (found) return found
         }
         const rest = untried(list)
         if (!rest.length) return
         return await runProbe(rest)
       }
-      const healthyPriority = !from && !allowCooled
-        ? eligible.filter(opt => isBuiltinDrpy(opt.source) && !this.playbackState?.health.rankFor(opt.source.key, id).cooled)
-          .sort((a, b) => b.source.priority - a.source.priority)
-        : []
-      const ordered = healthyPriority.length
-        ? [...healthyPriority, ...eligible.filter(opt => !healthyPriority.includes(opt))]
+      priority.sort((a, b) => b.source.priority - a.source.priority)
+      const ordered = priority.length
+        ? [...priority, ...eligible.filter(opt => !priority.includes(opt))]
         : eligible
       for (const opt of ordered) {
         if (budget.signal.aborted) break
@@ -1337,6 +1415,11 @@ export class MobilePlaybackService {
 
     try {
       let list = forEpisode(result)
+      if (keep) {
+        const preferred = list.filter(option => matchesPlaybackLine(option, keep))
+        const sameLine = await tryOptions(preferred, true, preferred.length < list.length ? BUILTIN_DRPY_PROBE_MS : undefined)
+        if (sameLine) return sameLine
+      }
       const early = await tryOptions(list)
       if (early) return early
       while (result.complete && !budget.signal.aborted) {
@@ -1351,8 +1434,10 @@ export class MobilePlaybackService {
       }
       // A failed player address does not rule out the provider's other mirrors.
       // Recovery reaches untried cooled addresses after the healthier alternatives.
-      if ((failed.size || options.tryCooledLast) && !budget.signal.aborted) {
-        const recovered = await tryOptions(list, true)
+      if (!budget.signal.aborted) {
+        const recovering = failed.size > 0 || (options.failure !== undefined && options.failedCandidates !== undefined)
+        const fallback = recovering || options.tryCooledLast ? list : list.filter(option => isDrpy(option.source))
+        const recovered = await tryOptions(fallback, true)
         if (recovered) return recovered
       }
       checkRoutePool(pool)
@@ -1361,7 +1446,7 @@ export class MobilePlaybackService {
         if (from && !this.optionsForEpisode(result, episode, episodeKey, numbered).some(option => matchesPlaybackLine(option, from))) {
           throw new Error(extra.noEpisode)
         }
-        if (result.defaultRulesError && (!from || !pool.sources.some(source => source.key === playbackSourceKey(from)))) throw result.defaultRulesError
+        if (result.catalogueError && (!from || !pool.sources.some(source => source.key === playbackSourceKey(from)))) throw result.catalogueError
         throw new Error(result.failed || !result.items.length ? extra.sourceUnavailable : extra.noEpisode)
       }
       if (loginRequired.size) throw new EpisodeLoginRequiredError()
@@ -1404,8 +1489,9 @@ export class MobilePlaybackService {
 
   releaseMemory(): void {
     this.clearCatalogues()
-    this.selectedSource.clear()
-    this.selectedLines.clear()
+    this.selected.clear()
+    this.confirmedLines.clear()
+    this.preferred.clear()
     this.spiders?.releaseMemory?.()
   }
 

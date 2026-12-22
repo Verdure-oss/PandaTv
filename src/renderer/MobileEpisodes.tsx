@@ -6,7 +6,7 @@ import type { MediaItem } from '../contract/types'
 import { extra } from '../copy.extra'
 import { EpisodeCells, EpisodeRangeBar, Icon } from './components'
 import { pagedEpisodeRanges } from './episode-ranges'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
 
 type EpisodeProps = {
   item: MediaItem
@@ -107,7 +107,7 @@ function EpisodeJump({ item, onSelect, onClose }: Pick<EpisodeProps, 'item' | 'o
     ? fmt(extra.episodeOutOfRange, { n: max })
     : item.episodeNumbers && !item.episodeNumbers.includes(number) ? extra.noEpisode : ''
   const label = fmt(extra.enterEpisode, { unit: item.unit ?? extra.episodeUnit })
-  useEffect(() => registerBackHandler(() => { onClose(); return true }), [onClose])
+  useBackHandler(true, onClose)
   return <form className="episode-jump fade-in" onSubmit={event => {
     event.preventDefault()
     if (!error) onSelect(number, item.episodeKeys?.[number - 1])

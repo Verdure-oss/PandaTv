@@ -15,7 +15,8 @@ const scratch = join(root, '.tmp/search-title-sync');
 const resources = join(root, 'resources');
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const clean = (title: string) => title.normalize('NFKC').replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-const wanted = new Set((process.argv[2] ?? '360zy,subo').split(','));
+const rebuildReadings = process.argv[2] === '--readings';
+const wanted = new Set((rebuildReadings ? [] : (process.argv[2] ?? '360zy,subo').split(',')));
 const sources = sourceConfig.sources.filter(source => source.enabled && wanted.has(source.key));
 if (sources.length !== wanted.size) throw new Error('Only configured, enabled catalogue sources may supply the title index');
 mkdirSync(scratch, { recursive: true });
@@ -90,10 +91,26 @@ async function collect(source: typeof sources[number]) {
   return { key: source.key, api: source.api, requests, categories: evidence, records };
 }
 
+const hanCharacter = /[〇\u3400-\u9FFF\uF900-\uFAFF]/;
+
+function catalogueReadings(lines: string[]) {
+  const characters = new Set<string>();
+  for (const line of lines) {
+    const title = line.split('\t')[2] ?? '';
+    for (const character of title) if (hanCharacter.test(character)) characters.add(character);
+  }
+  const readings: Record<string, string[]> = {};
+  for (const character of [...characters].sort()) {
+    const values = polyphonic(character, { type: 'array', toneType: 'none', v: true })[0];
+    readings[character] = [...new Set(values.filter(value => /^[a-z]+$/.test(value)))];
+  }
+  return readings;
+}
+
 function initialsData() {
   const variants: { [code: string]: string } = {};
   const ranges: Array<[number, string]> = [];
-  for (const [from, end] of [[0x3400, 0xA000], [0xF900, 0xFB00]]) {
+  for (const [from, end] of [[0x3400, 0xA000], [0xF900, 0xFB00], [0x3007, 0x3008]]) {
     let letters = '';
     for (let code = from; code < end; code++) {
       const character = String.fromCodePoint(code);
@@ -108,7 +125,7 @@ function initialsData() {
 }
 
 function titleLine(title: string): string | undefined {
-  if (!/[\u3400-\u9FFF\uF900-\uFAFF]/.test(title)) return;
+  if (!hanCharacter.test(title)) return;
   const letters = pinyin(title, { pattern: 'first', type: 'array', toneType: 'none' }).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
   const options = polyphonic(title, { pattern: 'first', type: 'array', toneType: 'none' }).map(group => [...new Set(group.map(v => v.toLowerCase()).filter(v => /^[a-z0-9]$/.test(v)))].join('')).filter(Boolean);
   const characters = Array.from(title.replace(/[^\p{L}\p{N}]/gu, ''));
@@ -118,6 +135,13 @@ function titleLine(title: string): string | undefined {
 }
 
 async function main() {
+  const dictionaryPath = join(resources, 'search-initials.json');
+  if (rebuildReadings) {
+    const lines = readFileSync(join(resources, 'search-titles.tsv'), 'utf8').split(/\r?\n/).slice(2);
+    const dictionary = { ...initialsData(), readings: catalogueReadings(lines) };
+    writeFileSync(dictionaryPath, JSON.stringify(dictionary) + '\n');
+    return;
+  }
   const startedAt = new Date().toISOString();
   // Each catalogue has its own two-request gate and 2 requests/s pace.
   const responses = await Promise.allSettled(sources.map(collect));
@@ -134,11 +158,11 @@ async function main() {
   const lines = records.map(row => titleLine(row.vod_name)).filter((line): line is string => Boolean(line));
   if (lines.length < 20_000) throw new Error('Refusing to replace the full title index with a small or partial catalogue');
   const generatedAt = new Date().toISOString();
-  const dictionary = initialsData();
+  const dictionary = { ...initialsData(), readings: catalogueReadings(lines) };
   const body = `# Panda title index v1\n# ${generatedAt}\n` + lines.join('\n') + '\n';
   writeFileSync(join(resources, 'search-titles.tsv.tmp'), body);
   renameSync(join(resources, 'search-titles.tsv.tmp'), join(resources, 'search-titles.tsv'));
-  writeFileSync(join(resources, 'search-initials.json'), JSON.stringify(dictionary) + '\n');
+  writeFileSync(dictionaryPath, JSON.stringify(dictionary) + '\n');
   const evidence = { startedAt, generatedAt, titles: lines.length, bytes: Buffer.byteLength(body), failures, sources: result.map(({ records, ...source }) => ({ ...source, rows: records.length })) };
   writeFileSync(join(root, 'docs/evidence/search-title-index.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify({ generatedAt, titles: lines.length, bytes: Buffer.byteLength(body) }));

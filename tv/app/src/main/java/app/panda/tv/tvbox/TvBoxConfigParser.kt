@@ -31,11 +31,15 @@ object TvBoxConfigParser {
     private const val MAX_DRPY_SITES = 256
     private const val MAX_DRPY_NAME = 80
     private const val DRPY_SOURCE_URL = "drpy://local"
-    private const val DRPY_FORMAT_ERROR = "DRPY 配置格式无效，请上传有效的 JSON 文件"
+    private const val DRPY_FORMAT_ERROR = "DRPY 配置格式无效"
+    private const val DRPY_SCRIPT_ERROR = "请使用包含 var rule = { ... } 的 DRPY 脚本"
     private const val DRPY_UNSUPPORTED_ERROR = "DRPY 线路只支持 JavaScript 爬虫站点，不支持 TVBox JAR 或普通采集配置"
     private const val DRPY_DUPLICATE_ERROR = "该 DRPY 配置中已有重复的站点标识"
     private const val DRPY_SIZE_ERROR = "DRPY 配置超出大小限制（最大 2 MB）"
     private val DRPY_JS_API = Regex("\\.m?js(?:$|[?#])", RegexOption.IGNORE_CASE)
+    private val DRPY_RULE = Regex("""(?:^|[;}\r\n]|\*/)[ \t]*(?:var|let|const)\s+rule\s*=\s*\{""")
+    private val DRPY_MODULE = Regex("""^[ \t]*(?:import|export)\b""", RegexOption.MULTILINE)
+    private val DRPY_TITLE = Regex("""(?:^|,)\s*["']?title["']?\s*:\s*(["'])([^"'\r\n]*)\1""")
     private val DRPY_HTTP_API = Regex("^https?://", RegexOption.IGNORE_CASE)
     private val DRPY_PUBLIC_HOST_SUFFIX = Regex("(?:^|\\.)(?:localhost|local|internal|home|lan|test|invalid|onion)$", RegexOption.IGNORE_CASE)
     private val DRPY_HEADER_NAME = Regex("""^[!#$%&'*+.^_`|~\da-z-]+$""")
@@ -47,6 +51,23 @@ object TvBoxConfigParser {
      * or a public HTTP(S) `.js`/`.mjs` URL. JAR, CMS and arbitrary `assets://` paths are rejected.
      */
     fun parseDrpy(raw: String): TvBoxConfig = parseDrpyDocument(raw).config
+
+    /** Keep the uploaded code as text until the isolated spider runtime loads it. */
+    internal fun parseDrpyScript(raw: String, fallbackName: String): DrpyDocument {
+        require(raw.length <= MAX_DRPY_BYTES && raw.toByteArray(Charsets.UTF_8).size <= MAX_DRPY_BYTES) { DRPY_SIZE_ERROR }
+        val script = raw.removePrefix("\uFEFF").trim()
+        require(!script.startsWith('{') && !script.startsWith('[') && !DRPY_MODULE.containsMatchIn(script)) { DRPY_SCRIPT_ERROR }
+        val declaration = DRPY_RULE.find(script) ?: throw IllegalArgumentException(DRPY_SCRIPT_ERROR)
+        val start = declaration.range.last + 1
+        val end = script.indexOf('}', start)
+        require(end >= 0) { DRPY_SCRIPT_ERROR }
+        val title = DRPY_TITLE.find(script.substring(start, end))?.groupValues?.get(2).orEmpty().trim()
+        val name = title.ifEmpty { fallbackName.trim() }.ifEmpty { "DRPY 线路" }.take(MAX_DRPY_NAME)
+        return parseDrpyDocument(Json.stringify(mapOf(
+            "key" to "panda-local-script", "name" to name, "type" to 3,
+            "api" to BUNDLED_DRPY_JS_API, "ext" to mapOf("script" to raw),
+        )))
+    }
 
     internal fun parseDrpyDocument(raw: String): DrpyDocument {
         require(raw.isNotBlank()) { DRPY_FORMAT_ERROR }

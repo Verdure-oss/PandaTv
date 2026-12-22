@@ -69,6 +69,11 @@ class TitleSearchTest {
         }
         assertTrue("A fresh install needs a complete title index", index.size > 20_000)
         assertEquals("蜡笔小新", index.hints("LBXX").first())
+        assertEquals("蜡笔小新", index.hints("LABIXIAOXIN").first())
+        assertEquals("甄嬛传", index.hints("zhenhuanzhuan").first())
+        assertEquals("重庆森林", index.hints("chong qing sen lin").first())
+        assertEquals("长安的荔枝", index.hints("chang'andelizhi").first())
+        assertEquals("名侦探柯南百万美元的五棱星", index.hints("mingzhentankenanbaiwanmeiyuandewulengxing").first())
         for (raw in Json.list(cases["queries"])) {
             val test = Json.row(raw)
             val query = test["query"] as String
@@ -99,6 +104,7 @@ class TitleSearchTest {
         val data = DoubanDataSource(fetcher = fetcher, titleIndex = { index })
         assertEquals(listOf("db-1431683", "db-35693381"), data.search("LBXX").map { it.id })
         assertEquals(listOf("db-1431683", "db-35693381"), data.suggest("lbxx").map { it.id })
+        assertEquals(listOf("db-1431683", "db-35693381"), data.search("labixiaoxin").map { it.id })
     }
 
     @Test

@@ -369,7 +369,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         address.text = access?.address.orEmpty()
         address.visibility = if (access == null) View.GONE else View.VISIBLE
         pairingStatus.text = if (access == null) "手机管理暂不可用，请检查电视的局域网连接"
-            else "手机连接同一网络后扫码，可上传 DRPY 规则文件、管理线路与直播源。"
+            else "手机连接同一网络后扫码，可上传 DRPY 的 JS 文件、管理线路与直播源。"
         val bitmap = access?.let { withContext(Dispatchers.Default) { QrCodeRenderer.render(it.pairingUrl, 480) } }
         qrImage.setImageBitmap(bitmap)
         qrImage.visibility = if (bitmap == null) View.GONE else View.VISIBLE

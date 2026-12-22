@@ -189,6 +189,88 @@
         "query": "x",
         "initial": null,
         "terms": []
+      },
+      {
+        "query": "la bi xiao xin",
+        "initial": "labixiaoxin",
+        "terms": [
+          "蜡笔小新"
+        ]
+      },
+      {
+        "query": "chongqingsenlin",
+        "initial": "chongqingsenlin",
+        "terms": [
+          "重庆森林"
+        ]
+      },
+      {
+        "query": "zhenhuanzhuan",
+        "initial": "zhenhuanzhuan",
+        "terms": [
+          "甄嬛传"
+        ]
+      },
+      {
+        "query": "chang'andelizhi",
+        "initial": "changandelizhi",
+        "terms": [
+          "长安的荔枝"
+        ]
+      },
+      {
+        "query": "nüerguo",
+        "initial": "nverguo",
+        "terms": [
+          "女儿国"
+        ]
+      },
+      {
+        "query": "huanzhugege",
+        "initial": "huanzhugege",
+        "terms": [
+          "还珠格格"
+        ]
+      },
+      {
+        "query": "nihaolihuanying",
+        "initial": "nihaolihuanying",
+        "terms": [
+          "你好李焕英"
+        ]
+      },
+      {
+        "query": "liulangdiqiu2",
+        "initial": "liulangdiqiu2",
+        "terms": [
+          "流浪地球2"
+        ]
+      },
+      {
+        "query": "ELEWNDOL",
+        "initial": "elewndol",
+        "terms": [
+          "二〇二五年的欧陆"
+        ]
+      },
+      {
+        "query": "erlingerwuniandeoulu",
+        "initial": "erlingerwuniandeoulu",
+        "terms": [
+          "二〇二五年的欧陆"
+        ]
+      },
+      {
+        "query": "mingzhentankenanbaiwanmeiyuandewulengxing",
+        "initial": "mingzhentankenanbaiwanmeiyuandewulengxing",
+        "terms": [
+          "名侦探柯南百万美元的五棱星"
+        ]
+      },
+      {
+        "query": "Interstellar",
+        "initial": "interstellar",
+        "terms": []
       }
     ],
     "matches": [
@@ -201,6 +283,46 @@
         "title": "蜡筆小新：剧场版",
         "query": "lbxx",
         "score": 10.003
+      },
+      {
+        "title": "蜡笔小新",
+        "query": "labixiaoxin",
+        "score": -0.5
+      },
+      {
+        "title": "蜡笔小新：剧场版",
+        "query": "labixiaoxin",
+        "score": 5.003
+      },
+      {
+        "title": "甄嬛传",
+        "query": "zhenhuanzhuan",
+        "score": -0.5
+      },
+      {
+        "title": "你好，李焕英",
+        "query": "lihuanying",
+        "score": 37.002
+      },
+      {
+        "title": "长安的荔枝",
+        "query": "changandelizhi",
+        "score": -0.5
+      },
+      {
+        "title": "驴得水",
+        "query": "lvdeshui",
+        "score": -0.5
+      },
+      {
+        "title": "二〇二五年的欧陆",
+        "query": "ELEWNDOL",
+        "score": 0
+      },
+      {
+        "title": "二〇二五年的欧陆",
+        "query": "erlingerwuniandeoulu",
+        "score": -0.5
       },
       {
         "title": "蜡笔小新：好别致的影分身",
@@ -1238,6 +1360,167 @@
       ]
     },
     "matchRecord": [
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "日韩动漫",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": {
+          "weak": true,
+          "requiresEpisodes": true
+        }
+      },
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "日本剧",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": {}
+      },
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "预告",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": null
+      },
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "里番动漫",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": null
+      },
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "剧场版",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": null
+      },
+      {
+        "item": {
+          "id": "db-26647087",
+          "title": "假面骑士V3",
+          "type": "tv",
+          "year": 1973,
+          "region": "日本",
+          "score": 8.8,
+          "genres": [
+            "剧情",
+            "科幻"
+          ],
+          "episodes": 30,
+          "status": "更新至30集",
+          "poster": "https://img1.doubanio.com/a.jpg",
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "假面骑士V3",
+          "vod_year": "1973",
+          "type_name": "未知",
+          "vod_area": "日本"
+        },
+        "hints": {},
+        "output": {
+          "requiresEpisodes": true
+        }
+      },
       {
         "item": {
           "id": "db-26647087",

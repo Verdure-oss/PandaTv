@@ -6,8 +6,7 @@
 
 | 我想做什么 | 入口 |
 | --- | --- |
-| 给 AI Agent 一个网址，生成可直接上传的 DRPY JSON | [复制提示词](../README.md#让-ai-agent-生成线路) |
-| 编写 DRPY 规则、上传 JSON、用手机扫码管理电视线路 | [DRPY 线路指南](drpy-source-guide.md) · [单站示例](../resources/drpy/ikanpp-official.json) |
+| 编写 DRPY 规则、上传 JS 文件、用手机扫码管理电视线路 | [DRPY 线路指南](drpy-source-guide.md) |
 | 更新内置线路 | [DRPY 清单](../resources/drpy/official-routes.json) · [第三方片源清单](../resources/play-sources.json) |
 | 排查起播慢、卡顿或换线失败 | [播放观测与校准](playback-calibration.md) |
 | 获取构建产物、配置签名或发布版本 | [CI 与发布](ci-release.md) |

@@ -140,6 +140,8 @@ const REGION_NOTE = /\s*[（(][^（()）]{1,8}[)）]$/
 export interface RecordMatch {
   range?: EpisodeRange
   weak?: boolean
+  /** A catalogue summary may omit the URLs. Verify this match after resolving the detail. */
+  requiresEpisodes?: boolean
 }
 
 export function matchRecord(item: MediaItem, raw: RawVod, hints: WorkHints = {}): RecordMatch | undefined {
@@ -171,6 +173,11 @@ export function matchRecord(item: MediaItem, raw: RawVod, hints: WorkHints = {})
 
   if (named(item.title)) {
     if (item.year && year && item.year !== year) return Math.abs(item.year - year) === 1 && type === item.type ? { weak: true } : undefined
+    if (type !== item.type && !hints.single && (item.type === 'tv' || item.type === 'anime')) {
+      if (/剧场版/.test(String(raw.type_name ?? '')) && !item.title.includes('剧场版')) return undefined
+      if (!type && year) return { requiresEpisodes: true }
+      return { weak: true, requiresEpisodes: true }
+    }
     if (type && type !== item.type) {
       const sameYear = Boolean(item.year && year && item.year === year)
       const shelves: Partial<Record<MediaType, MediaType[]>> = { doc: ['variety', 'tv', 'movie'], variety: ['doc'] }
@@ -214,6 +221,21 @@ export function hasEpisodeNumber(episode: Episode, entries: number) {
     n <= 10000 &&
     (n <= entries * 3 + 10 || /^(?:(?:第)?\d+(?:集|话|回)(?:已?完结|大结局|完)?|(?:EP|E)\d+)$/i.test(episode.title))
   )
+}
+
+/** Keep only unambiguous, playable episodes when category metadata is missing or disagrees. */
+export function matchedLines(match: RecordMatch, lines: Line[], totalEpisodes?: number): Line[] {
+  const { range } = match
+  if (range) return lines.flatMap(line => runOf(line, range) ?? [])
+  if (!match.requiresEpisodes) return lines
+  return lines.flatMap(line => {
+    // Exact-year feeds without a category can use named episodes or a mixed finale.
+    if (!match.weak && line.episodes.length > 1) return [line]
+    const episodes = line.episodes.filter(episode => hasEpisodeNumber(episode, line.episodes.length) &&
+      (!totalEpisodes || episode.number! <= totalEpisodes) && !/剧场版/.test(episode.title))
+    if (!episodes.length || new Set(episodes.map(episode => episode.number)).size !== episodes.length) return []
+    return [{ ...line, episodes }]
+  })
 }
 
 export type PlayEntry = Pick<Episode, 'url' | 'format' | 'routePlay'>

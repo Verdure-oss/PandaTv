@@ -53,22 +53,23 @@ class TvRecoveryTest {
         val calls = AtomicInteger()
         val service = PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(), health = store,
             mediaFetcher = media { url -> calls.incrementAndGet(); admissionResponse(url).first })
-        val first = service.resolve(admissionMovie, 1, from = "a")
         store.markCooldown("c")
+        val first = service.resolve(admissionMovie, 1)
+        val initialProbes = calls.get()
         val rejected = mutableSetOf(requireNotNull(first.candidateId))
         val second = service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
-        assertEquals("b", second.sourceKey)
+        assertEquals(setOf("a", "b"), setOf(first.sourceKey, second.sourceKey))
         rejected.add(requireNotNull(second.candidateId))
         val third = service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
         assertEquals("c", third.sourceKey)
         rejected.add(requireNotNull(third.candidateId))
-        assertEquals(3, calls.get())
+        assertEquals(initialProbes + 2, calls.get())
 
         val exhausted = runCatching {
             service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
         }
         assertEquals(Copy.Extra.LINES_EXHAUSTED, exhausted.exceptionOrNull()?.message)
-        assertEquals(3, calls.get())
+        assertEquals(initialProbes + 2, calls.get())
     }
 
     @Test fun recoveryWaitsForAHealthyLateSourceBeforeTryingACooledMirror() = runBlocking {

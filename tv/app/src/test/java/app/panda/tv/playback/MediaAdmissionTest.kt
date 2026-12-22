@@ -155,14 +155,15 @@ class MediaAdmissionTest {
             val store = health(java.io.File(dir, "health.json"))
             val opens = AtomicInteger()
             val service = client(listOf("a", "b"), media { url -> opens.incrementAndGet(); admissionResponse(url).first }, health = store)
-            service.resolve(admissionMovie, 1, from = "a")
-            assertEquals("b", service.resolve(admissionMovie, 1, retry = true, retryFailureKind = playbackFailureKind(false)).sourceKey)
+            val initial = requireNotNull(service.resolve(admissionMovie, 1).sourceKey)
+            val alternate = if (initial == "a") "b" else "a"
+            assertEquals(alternate, service.resolve(admissionMovie, 1, retry = true, retryFailureKind = playbackFailureKind(false)).sourceKey)
             opens.set(0)
             assertTrue(runCatching { service.resolve(admissionMovie, 1, retry = true, retryFailureKind = playbackFailureKind(true)) }.isFailure)
             assertEquals(0, opens.get())
             val entries = store.snapshot().globals.associateBy { it.sourceKey }
-            assertEquals(FailureCounts(probe = 1), entries.getValue("a").failure)
-            assertEquals(FailureCounts(stall = 1), entries.getValue("b").failure)
+            assertEquals(FailureCounts(probe = 1), entries.getValue(initial).failure)
+            assertEquals(FailureCounts(stall = 1), entries.getValue(alternate).failure)
             assertTrue(entries.values.all { it.cooled })
             assertEquals("a", service.resolve(admissionMovie, 1, from = "a").sourceKey)
         } finally { dir.deleteRecursively() }

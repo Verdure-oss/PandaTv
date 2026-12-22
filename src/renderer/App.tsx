@@ -8,7 +8,7 @@ import type { WindowState } from '../shared/api'
 import { extra } from '../copy.extra'
 import { dataAttr, EmptyState, ErrorState, Icon, IconButton, Spinner, Tip, TooltipProvider } from './components'
 import { errorText, UiProvider, useNotify, useRemote, UserProvider, useUser, useWindowControlsContainer } from './state'
-import { back, go, handleBack, onRouteLeave, registerBackHandler, searchPath, searchTerm, submitSearch, useRoute } from './router'
+import { back, go, handleBack, onRouteLeave, searchPath, searchTerm, submitSearch, useBackHandler, useRoute } from './router'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage, MobileWatchPage, RecoveryPage, SearchPage, SettingsPage } from './pages'
 import { isMobilePlatform, useDeviceLayout, type FormFactor } from './device'
@@ -68,6 +68,7 @@ function SearchHome() {
 }
 
 function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRootTab }: { currentQuery: string; routeKey: string; searchHome: boolean; onOpenChange?(open: boolean): void; phoneRootTab?: boolean }) {
+  const mobile = isMobilePlatform(window.panda?.app.platform)
   const [value, setValue] = useState(currentQuery)
   const [open, setOpen] = useState(false)
   const [debounced, setDebounced] = useState('')
@@ -94,17 +95,11 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
   useEffect(() => { const timer = setTimeout(() => setDebounced(query), query ? 220 : 0); return () => clearTimeout(timer) }, [query])
   const results = useRemote(async (): Promise<{ suggestions?: MediaItem[]; titles?: string[]; hot?: string[] }> => {
     if (!showPanel) return {}
-    if (/^[a-z0-9\s]+$/i.test(debounced)) return { titles: await window.panda.data.titleHints(debounced) }
+    if (/^[a-z0-9ü'’\s]+$/i.test(debounced.normalize('NFKC'))) return { titles: await window.panda.data.titleHints(debounced) }
     return debounced ? { suggestions: await window.panda.data.suggest(debounced) } : { hot: await window.panda.data.hotSearches() }
   }, [showPanel, debounced, online], false, JSON.stringify([showPanel, debounced, online]))
-  useEffect(dismiss, [routeKey, dismiss])
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      dismiss()
-      return true
-    })
-  }, [open, dismiss])
+  useLayoutEffect(dismiss, [routeKey, dismiss])
+  useBackHandler(open, dismiss)
   useEffect(() => {
     const pointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) cancel() }
     const keyboard = (event: KeyboardEvent) => {
@@ -142,7 +137,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
       ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
       : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back()} />)}
     <label className="field" data-filled={dataAttr(value)}><Icon name="search" size="sm" className="field__icon" />
-      <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
+      <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={mobile ? extra.mobileSearchPlaceholder : extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
         role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={showPanel && hasPanel} aria-controls="search-suggestions" aria-activedescendant={active >= 0 && active < optionCount ? `search-item-${active}` : undefined}
         onChange={event => { setActive(-1); setValue(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
@@ -160,11 +155,11 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
             else if (query) submit(query)
           } else if (event.key === 'Escape' && open) {
             event.preventDefault()
-            if (isMobilePlatform(window.panda?.app.platform)) dismiss()
+            if (mobile) dismiss()
             else cancel()
           }
         }} />
-      {!isMobilePlatform(window.panda?.app.platform) && <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd>}<button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
+      {!mobile && <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd>}<button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
     </label>
     <div id="search-suggestions" className="search__panel" ref={panel} role={query && optionCount ? 'listbox' : undefined} aria-label={query ? t.search.label : undefined} inert={!showPanel || !hasPanel} data-open={dataAttr(showPanel && hasPanel)} onMouseDown={event => event.preventDefault()} onPointerMove={event => { if (event.movementX || event.movementY) setActive(-1) }}>
       {query ? waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : titles.length > 0 ? titles.map((title, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={title} href={`#${searchPath(title)}`} data-highlighted={dataAttr(active === index)} onClick={event => chooseSearchLink(event, title, submit)}><Icon name="search" size="sm" /><span className="suggest__text">{title}</span></a>) : suggestions.length > 0 ? suggestions.map((item, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={item.id} href={`#/detail/${item.id}`} data-highlighted={dataAttr(active === index)} onClick={() => {
@@ -176,11 +171,19 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
   </div>
 }
 
+function isBrowseTab(path: string) {
+  return path === '/' || path.startsWith('/channel/')
+}
+
+function isPersonalTab(path: string) {
+  return ['/me', '/me/favorites', '/me/history', '/settings'].includes(path)
+}
+
 function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
   const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query }
-  const showCategories = formFactor !== 'desktop' && (path === '/' || path.startsWith('/channel/'))
-  const isRootTab = path === '/' || path.startsWith('/channel/') || (formFactor !== 'desktop' && (path === '/me' || path === '/me/favorites' || path === '/me/history' || path === '/settings'))
+  const showCategories = formFactor !== 'desktop' && isBrowseTab(path)
+  const isRootTab = isBrowseTab(path) || (formFactor !== 'desktop' && isPersonalTab(path))
   const nav = useRef<HTMLElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
@@ -372,7 +375,9 @@ function AppContent() {
   const searchQuery = route.path === '/search' ? searchTerm(route.query.get('q') ?? '') : ''
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false)
   const phoneSearchActive = isPhone && (phoneSearchOpen || route.path === '/search')
-  const showBottomNav = !playing && !mobileWatch && isPhone && !phoneSearchActive
+  const showTabs = mobile && isBrowseTab(route.path)
+  const hidePhoneTopbar = isPhone && isPersonalTab(route.path)
+  const showBottomNav = isPhone && (showTabs || hidePhoneTopbar) && !phoneSearchOpen
   useEffect(() => {
     setTopbarHidden(false)
     lastScrollTop.current = null
@@ -405,7 +410,7 @@ function AppContent() {
       if (window.__pandaHandleBack === handleBack) delete window.__pandaHandleBack
     }
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement
     if (!mobile) {
       delete root.dataset.mobile
@@ -423,6 +428,33 @@ function AppContent() {
       delete root.dataset.bottomNav
     }
   }, [mobile, formFactor, showBottomNav])
+  useEffect(() => {
+    if (platform !== 'android' || formFactor !== 'tablet') return
+    // Edge-to-edge WebViews can keep the same viewport when the keyboard opens.
+    // Observe only the panel being edited, including dialogs rendered in a portal.
+    const observer = new ResizeObserver(([{ target }]) => {
+      const input = document.activeElement
+      if (!input || !target.contains(input)) return
+      const bounds = target.getBoundingClientRect()
+      const field = input.closest('label') ?? input
+      const rect = field.getBoundingClientRect()
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) field.scrollIntoView({ block: 'start' })
+    })
+    const track = () => {
+      const input = document.activeElement
+      if (!input?.matches('.route-settings__input, .danmu-pop__input')) return
+      const panel = input.closest('.route-settings__body, .cloud-drives__credential-dialog, .danmu-pop')
+      if (panel) observer.observe(panel)
+    }
+    const stop = () => observer.disconnect()
+    document.addEventListener('focusin', track)
+    document.addEventListener('focusout', stop)
+    return () => {
+      stop()
+      document.removeEventListener('focusin', track)
+      document.removeEventListener('focusout', stop)
+    }
+  }, [platform, formFactor])
   let page: ReactNode
   if (user.error) page = <RecoveryPage error={user.error} />
   else if (!user.ready) page = <main className="page"><Spinner /></main>
@@ -444,12 +476,10 @@ function AppContent() {
   else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} />
   else if (route.path === '/settings') page = <SettingsPage tablet={formFactor === 'tablet'} />
   else page = <main className="page"><EmptyState text={extra.pageNotFound}><a className="btn" href="#/">{t.nav.home}</a></EmptyState></main>
-  const showTabs = mobile && !mobileWatch && (route.path === '/' || route.path.startsWith('/channel/'))
-  const hidePhoneTopbar = isPhone && !mobileWatch && ['/me', '/me/favorites', '/me/history', '/settings'].includes(route.path)
   const fullStage = (Boolean(playing) || mobileWatch) && user.ready && !user.error
-  return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-search-active={dataAttr(phoneSearchActive)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
+  return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
     {formFactor === 'tablet' && !mobileWatch && <TabletRail path={route.path} />}
-    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={searchQuery} routeKey={route.key} scrolled={scrolled} hidden={mobile && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
+    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={searchQuery} routeKey={route.key} scrolled={scrolled} hidden={showTabs && !phoneSearchActive && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
     {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={handlePageScroll}>{page}</PageScroll>}
     {showBottomNav && <BottomNav path={route.path} />}
     {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}

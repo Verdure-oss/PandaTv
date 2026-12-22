@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
@@ -345,15 +346,17 @@ internal class DanmuView(
         if (current == null || renderer == null || height == 0) return
         val endMs = positionMs + PREWARM_AHEAD_MS
         if (!force && endMs <= prewarmCoverageUntil) return
-        if (prewarmJob?.isActive == true) return
+        if (!force && prewarmJob?.isActive == true) return
+        if (force) prewarmJob?.cancel()
         val source = current ?: return
         val sizePx = textSizePx
-        val comments = buffer.commentsBetween((positionMs - 500L).coerceAtLeast(0L), endMs)
+        val startMs = (positionMs - 500L).coerceAtLeast(0L)
+        val comments = buffer.commentsBetween(if (force) startMs else maxOf(startMs, prewarmCoverageUntil), endMs)
         prewarmCoverageUntil = endMs
         if (comments.isEmpty()) return
         prewarmJob = scope.launch(Dispatchers.Default) {
             for (comment in comments) {
-                if (current !== source) return@launch
+                if (!isActive || current !== source) return@launch
                 textCache.prewarm(comment.text, comment.color, sizePx)
             }
         }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { frameSample, switchOffset } from '../src/renderer/playback-alignment'
+import { frameSample, manualSwitchOffset, switchOffset } from '../src/renderer/playback-alignment'
 import type { ResolvedAlignmentConfig } from '../src/shared/rules/config'
 import {
   durationVerdict,
@@ -102,6 +102,37 @@ describe('alignment rules', () => {
     expect(pickOffsets(input(1200, 1205), cfg)).toEqual([0, 5, -5])
     expect(pickOffsets(input(1200, 1200), cfg)).toEqual([0])
     expect(pickOffsets(input(1200, null), cfg)).toEqual([0])
+  })
+
+  it('aligns ad-prefixed cuts using media-element durations and the resulting offset', () => {
+    const production = { ...cfg, ratioTolerance: 0.01 }
+    const durations: DurationInput = {
+      fromSeconds: 5924.6,
+      fromSource: 'media-element',
+      toSeconds: 5972.96,
+      toSource: 'hls-extinf',
+    }
+    expect(durationVerdict(durations, emptyHistory, production).verdict).toBe('consistent')
+    const offsets = pickOffsets(durations, production)
+    expect(offsets[0]).toBe(0)
+    expect(offsets[1]).toBeCloseTo(48.36, 2)
+    expect(offsets[2]).toBeCloseTo(-48.36, 2)
+    const samples: ScoredSample[] = [
+      { offsetSeconds: 0, similarity: 0.2, valid: true },
+      { offsetSeconds: offsets[1]!, similarity: 1, valid: true },
+    ]
+    expect(windowSearch(offsets, samples, 50, production).offset).toBeCloseTo(48.36, 2)
+  })
+
+  it('keeps the clock for an explicit manual switch when the runtime verdict is consistent but frames do not match', () => {
+    const production = { ...cfg, ratioTolerance: 0.01 }
+    const miss = (verdict: 'consistent' | 'suspect') => ({
+      layer: 'rejected' as const, verified: false, reason: 'no-match' as const,
+      durationJudge: { verdict, ratioDeviation: 0.008, absDeviation: 48.35, basisVersion: cfg.basisVersion },
+    })
+    expect(manualSwitchOffset(miss('consistent'), false, true, 5924.6, 5972.96, production)).toBe(0)
+    expect(manualSwitchOffset(miss('suspect'), false, true, 5924.6, 5972.96, production)).toBeUndefined()
+    expect(manualSwitchOffset(miss('consistent'), false, false, 5924.6, 5972.96, production)).toBeUndefined()
   })
 
   it('compares frame hashes by hamming distance', () => {

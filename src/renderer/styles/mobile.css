@@ -1,30 +1,79 @@
 /* ════════════════════════════════════════════════════════════════════
    Panda · Mobile & Tablet Layout Adaptations (iOS / iPadOS / Android)
-   Scoped strictly to .app[data-mobile] so Desktop (win32/darwin/linux)
-   remains 100% unchanged.
+   Mobile-only styles. Portals outside .app inherit the same tokens via :root[data-mobile].
    ════════════════════════════════════════════════════════════════════ */
 
 @layer tokens {
-  .app[data-mobile] {
-    --sat: max(env(safe-area-inset-top, 0px), var(--android-sat, 0px));
-    --sab: max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px));
-    --sal: max(env(safe-area-inset-left, 0px), var(--android-sal, 0px));
-    --sar: max(env(safe-area-inset-right, 0px), var(--android-sar, 0px));
-    --winctl-w: 0px;
-    --bottom-nav-h: 0px;
+  /* Shared with menus, dialogs and toasts portaled outside the app. */
+  :root[data-mobile] {
+    --ink-950: #0b0c0f;
+    --ink-900: #17191e;
+    --ink-850: #22252b;
+    --ink-800: #2b2e35;
+    --ink-700: #393d46;
+    --ink-rgb: 11 12 15;
+    --paper-100: #f6f7fa;
+    --paper-50: #fff;
+    --paper-rgb: 246 247 250;
+    --bamboo-400: #7ae1b1;
+    --bamboo-rgb: 122 225 177;
+    --c-text-2: rgb(var(--paper-rgb) / 0.77);
+    --c-text-3: rgb(var(--paper-rgb) / 0.63);
+    --c-text-4: rgb(var(--paper-rgb) / 0.4);
+    --c-line: rgb(var(--paper-rgb) / 0.09);
+    --c-accent-soft: rgb(var(--bamboo-rgb) / 0.13);
+    --c-score: #ffd18a;
+    --c-danger: #ff8b80;
+    --c-scrim: rgb(0 0 0 / 0.58);
+    --c-glass: rgb(18 20 25 / 0.84);
+    --c-glass-strong: rgb(34 37 43 / 0.96);
+    --blur-soft: blur(14px) saturate(1.2);
+    --sh-surface: 0 3px 10px rgb(0 0 0 / 0.11);
+    --font-sans: -apple-system, 'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
     --font-serif: var(--font-sans);
-    --dur-3: 240ms;
-    --c-text-3: rgb(var(--paper-rgb) / 0.62);
+    --control-md: 44px;
+    --r-sm: 10px;
+    --r-lg: 18px;
+    --dur-1: 110ms;
+    --dur-2: 180ms;
+    --dur-3: 260ms;
+    --dur-4: 360ms;
+    --ease-out: cubic-bezier(0.2, 0.75, 0.25, 1);
+    --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    /* The host provides system bars in dp. Keep their physical size at any initial scale. */
+    --native-top: calc(var(--android-sat, 0px) / var(--viewport-scale, 1));
+    --native-bottom: calc(var(--android-sab, 0px) / var(--viewport-scale, 1));
+    --native-left: calc(var(--android-sal, 0px) / var(--viewport-scale, 1));
+    --native-right: calc(var(--android-sar, 0px) / var(--viewport-scale, 1));
+    --sat: max(env(safe-area-inset-top, 0px), var(--native-top));
+    --sab: max(env(safe-area-inset-bottom, 0px), var(--native-bottom));
+    --sal: max(env(safe-area-inset-left, 0px), var(--native-left));
+    --sar: max(env(safe-area-inset-right, 0px), var(--native-right));
+    --bottom-nav-h: 0px;
+  }
+
+  .app[data-mobile] {
+    --winctl-w: 0px;
+    --hero-overlap: 0px;
+  }
+
+  .app[data-mobile][data-platform='android'] {
+    --blur-soft: none;
+    --blur-glass: none;
   }
 
   /* ── Tablet (iPad / Android Tablet) ── */
+  :root[data-mobile][data-form-factor='tablet'] {
+    /* The keyboard covers the navigation bar on edge-to-edge Android windows. */
+    --panel-bottom: max(var(--sab), var(--android-ime, 0px));
+  }
+
   .app[data-mobile][data-form-factor='tablet'] {
-    --tablet-rail-w: calc(72px + var(--sal));
-    --bar-h: calc(56px + var(--sat));
-    --gutter: clamp(18px, 2vw, 26px);
-    --gap: 12px;
-    --shelf-gap: 28px;
-    --hero-overlap: 0px;
+    --tablet-rail-w: calc(80px + var(--sal));
+    --bar-h: calc(64px + var(--sat));
+    --gutter: clamp(20px, 2.3vw, 32px);
+    --gap: 14px;
+    --shelf-gap: var(--sp-8);
     --cols-poster: 5;
     --cols-wide: 3;
   }
@@ -58,20 +107,39 @@
     }
   }
 
+  /* Keep the WebView at native scale across rotation on compact tablets. */
+  @media (max-width: 720px), (max-height: 720px) {
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] {
+      --tablet-rail-w: calc(76px + var(--sal));
+      --bar-h: calc(60px + var(--sat));
+      --gutter: clamp(24px, 3.2vw, 36px);
+      --gap: 16px;
+      --shelf-gap: 28px;
+      --fs-16: 15px;
+      --fs-18: 17px;
+      --fs-20: 19px;
+      --fs-display-2: 30px;
+    }
+  }
+
   /* ── Phone (iPhone / Android Phone) ── */
+  :root[data-mobile][data-bottom-nav] {
+    --dock-height: 62px;
+    --dock-inset: max(10px, var(--sab));
+    --bottom-nav-h: calc(var(--dock-height) + var(--dock-inset));
+  }
+
   .app[data-mobile][data-form-factor='phone'] {
-    --search-row-h: 54px;
+    --search-row-h: 56px;
     --channel-row-h: 44px;
     --bar-h: calc(var(--search-row-h) + var(--sat));
-    --bottom-nav-h: calc(58px + var(--sab));
-    --gutter: clamp(12px, 4vw, 18px);
-    --gap: 10px;
-    --shelf-gap: 20px;
-    --hero-overlap: 0px;
+    --gutter: clamp(14px, 4.1vw, 20px);
+    --gap: clamp(10px, 2.8vw, 14px);
+    --shelf-gap: var(--sp-6);
     --cols-poster: 3;
     --cols-wide: 2;
-    --fs-display-1: clamp(24px, 6.4vw, 32px);
-    --fs-display-2: clamp(20px, 5.4vw, 26px);
+    --fs-display-1: clamp(22px, 6.4vw, 30px);
+    --fs-display-2: clamp(21px, 5.7vw, 26px);
   }
 
   .app[data-mobile][data-form-factor='phone'][data-topbar='tabs'] {
@@ -83,10 +151,14 @@
   }
 
   @media (orientation: landscape) and (max-height: 500px) {
+    :root[data-mobile][data-form-factor='phone'] {
+      --dock-height: 52px;
+      --dock-inset: max(6px, var(--sab));
+    }
+
     .app[data-mobile][data-form-factor='phone'] {
       --search-row-h: 46px;
-      --channel-row-h: 36px;
-      --bottom-nav-h: calc(46px + var(--sab));
+      --channel-row-h: 38px;
       --cols-poster: 5;
       --cols-wide: 3;
     }
@@ -137,9 +209,18 @@
     display: none;
   }
 
-  .app[data-mobile] .shelf__track {
+  .app[data-mobile] :is(.shelf__track, .cast, .m-rank__tabs, .m-search-tabs) {
+    overscroll-behavior-x: contain;
     scroll-snap-type: x proximity;
+    scroll-padding-left: var(--gutter);
+    scroll-padding-right: var(--gutter);
     -webkit-overflow-scrolling: touch;
+  }
+
+  .app[data-mobile] .cast > li,
+  .app[data-mobile] .m-rank__tab,
+  .app[data-mobile] .m-search-tabs .tabs__tab {
+    scroll-snap-align: start;
   }
 
   /* Phone Continue Watching horizontal shelf: compact 16:9 cards with smooth swipe peek. */
@@ -152,31 +233,52 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .grid {
-    gap: var(--sp-4) var(--gap);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .section {
-    margin-top: var(--shelf-gap);
+    gap: var(--sp-5) var(--gap);
   }
 
   .app[data-mobile][data-form-factor='phone'] .section__head {
-    margin-bottom: var(--sp-2);
+    margin-bottom: 10px;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .section__title {
-    font-size: 17px;
+  .app[data-mobile] .section__title {
+    font-size: var(--fs-18);
+    font-weight: var(--fw-bold);
+    letter-spacing: 0;
+  }
+
+  .app[data-mobile] .group + .group {
+    margin-top: var(--shelf-gap);
+  }
+
+  .app[data-mobile] .group__label {
+    margin-bottom: var(--sp-3);
+    font-size: var(--fs-16);
     font-weight: var(--fw-semibold);
+    color: var(--c-text);
   }
 
   .app[data-mobile][data-form-factor='phone'] .page__head {
     flex-wrap: wrap;
     gap: var(--sp-2);
-    min-height: 36px;
-    margin-bottom: var(--sp-3);
+    min-height: 44px;
+    margin-bottom: var(--sp-4);
+    align-items: center;
   }
 
   .app[data-mobile][data-form-factor='phone'] .page__title {
     font-size: var(--fs-20);
+    letter-spacing: 0;
+  }
+
+  /* The fade belongs to the stationary viewport, never the scrolling grid. */
+  :root[data-bottom-nav] .app[data-mobile] .scroll--page::after {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: var(--z-sticky);
+    height: calc(var(--bottom-nav-h) + var(--sp-5));
+    pointer-events: none;
+    content: '';
+    background: linear-gradient(transparent, rgb(var(--ink-rgb) / 0.92));
   }
 }
 
@@ -200,7 +302,22 @@
   }
 
   .app[data-mobile] .topbar::before {
+    background: var(--c-bg);
+    border-color: transparent;
+    opacity: 1;
     backdrop-filter: none;
+  }
+
+  .app[data-mobile] .topbar[data-scrolled]::before {
+    border-color: var(--c-line);
+  }
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    .app[data-mobile]:not([data-platform='android']) .topbar[data-scrolled]::before {
+      background: var(--c-glass);
+      -webkit-backdrop-filter: var(--blur-soft);
+      backdrop-filter: var(--blur-soft);
+    }
   }
 
   .app[data-mobile] :is(.topbar__tabs, .tablet-categories) {
@@ -209,23 +326,26 @@
   }
 
   .app[data-mobile] .nav__indicator {
-    bottom: 3px;
+    bottom: 2px;
     width: 20px;
     translate: none;
-    transform: translateX(calc(var(--x) + var(--w) / 2 - 10px));
-    transition: transform 240ms var(--ease-out);
+    transform: translateX(calc(var(--x, 0px) + var(--w, 0px) / 2 - 10px));
+    transition: transform var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile] .topbar .field {
     height: 40px;
     padding-right: 2px;
     background: var(--c-fill);
+    border-radius: 14px;
     box-shadow: inset 0 0 0 1px var(--c-line);
     backdrop-filter: none;
+    caret-color: var(--c-accent);
   }
 
   .app[data-mobile] .topbar .field:focus-within {
-    box-shadow: inset 0 0 0 1px rgb(var(--bamboo-rgb) / 0.6);
+    background: var(--c-fill-2);
+    box-shadow: inset 0 0 0 1px rgb(var(--bamboo-rgb) / 0.55);
   }
 
   .app[data-mobile] .topbar .field__icon {
@@ -243,7 +363,7 @@
   }
 
   .app[data-mobile] .topbar .field__input::placeholder {
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
     color: var(--c-text-3);
   }
 
@@ -258,6 +378,7 @@
 
   .app[data-mobile] .card__play--center {
     display: grid;
+    inset: 0;
     opacity: 0.9;
     scale: 0.92;
   }
@@ -298,6 +419,17 @@
     scale: none;
   }
 
+  /* Touch WebViews can leave :hover on the last tapped control. */
+  @media (hover: none) {
+    .app[data-mobile] .player :is(.icon-btn, .btn--ghost):hover:not(:active):not([data-popup-open]):not([aria-expanded='true']) {
+      background: transparent;
+    }
+
+    :root[data-mobile] .menu__item[data-highlighted]:not([data-checked]):not(:focus-visible):not(:active) {
+      background: transparent;
+    }
+  }
+
   /* Tablet navigation is a persistent touch rail with a separate category row. */
   .app[data-mobile][data-form-factor='tablet'] .tablet-rail {
     position: absolute;
@@ -305,18 +437,18 @@
     z-index: var(--z-sticky);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--sp-2);
     width: var(--tablet-rail-w);
-    padding: calc(var(--sat) + 10px) 6px calc(var(--sab) + 10px) calc(var(--sal) + 6px);
+    padding: calc(var(--sat) + 10px) 9px calc(var(--sab) + 12px) calc(var(--sal) + 9px);
     overflow-y: auto;
-    background: var(--c-surface);
+    background: linear-gradient(180deg, var(--c-surface), var(--c-bg));
     border-right: 1px solid var(--c-line);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-rail__brand {
     display: grid;
-    min-height: 36px;
-    margin-bottom: 4px;
+    min-height: 44px;
+    margin-bottom: var(--sp-2);
     place-items: center;
   }
 
@@ -335,7 +467,7 @@
     min-height: 60px;
     font-size: var(--fs-12);
     color: var(--c-text-2);
-    border-radius: 12px;
+    border-radius: var(--r-lg);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-rail__item[aria-current] {
@@ -345,7 +477,7 @@
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-rail__item .icon {
-    --icon: 22px;
+    --icon: 24px;
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-rail__item:last-child {
@@ -367,21 +499,19 @@
     gap: 0;
     align-items: stretch;
     padding: var(--sat) max(var(--gutter), var(--sar)) 0 var(--gutter);
-    background: var(--c-bg);
-    border-bottom: 1px solid var(--c-line);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-topbar__row {
     display: flex;
     flex: none;
-    gap: 10px;
+    gap: var(--sp-3);
     align-items: center;
-    height: 56px;
+    height: calc(var(--bar-h) - var(--sat));
   }
 
   .app[data-mobile][data-form-factor='tablet'] .tablet-topbar__title {
     flex: 1;
-    font-size: 20px;
+    font-size: var(--fs-20);
     font-weight: var(--fw-bold);
     white-space: nowrap;
   }
@@ -404,7 +534,7 @@
     min-width: 48px;
     height: 100%;
     padding-inline: 8px;
-    font-size: clamp(15px, 1.6vw, 18px);
+    font-size: clamp(15px, 1.6vw, var(--fs-18));
     font-weight: var(--fw-medium);
     color: var(--c-text-2);
     place-items: center;
@@ -427,6 +557,7 @@
 
   .app[data-mobile][data-form-factor='tablet'] .topbar .search__panel {
     width: min(420px, calc(100vw - var(--tablet-rail-w) - var(--gutter) * 2));
+    max-height: min(560px, calc(100vh - var(--bar-h) - max(var(--sp-8), var(--panel-bottom) + 12px)));
   }
 
   /* ── Phone Sticky Topbar (Search Row + Channel Tabs Row) ── */
@@ -436,12 +567,6 @@
     justify-content: flex-start;
     gap: 0;
     padding: var(--sat) 0 0;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .topbar::before {
-    background: var(--c-bg);
-    border-bottom: 1px solid var(--c-line);
-    opacity: 1;
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar__row {
@@ -460,8 +585,8 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar__logo img {
-    width: 28px;
-    height: 28px;
+    width: 32px;
+    height: 32px;
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar .search {
@@ -509,11 +634,10 @@
     justify-content: center;
     height: 100%;
     padding-inline: clamp(8px, 2.5vw, 12px);
-    font-size: var(--fs-15);
+    font-size: var(--fs-16);
     font-weight: var(--fw-medium);
     color: var(--c-text-2);
     white-space: nowrap;
-    transition: color var(--dur-1);
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar__tab[aria-current='page'] {
@@ -522,15 +646,11 @@
   }
 
   /* Phone Full-Screen Search Sheet */
-  .app[data-mobile][data-form-factor='phone'][data-search-active] {
-    --bottom-nav-h: 0px;
-  }
-
   .app[data-mobile][data-form-factor='phone'] .topbar .search__panel {
     position: fixed;
     top: calc(var(--search-row-h) + var(--sat));
     right: 0;
-    bottom: var(--bottom-nav-h);
+    bottom: 0;
     left: 0;
     width: 100%;
     max-height: none;
@@ -547,7 +667,10 @@
     scale: none;
     translate: none;
     transform: translateY(-6px);
-    transition: opacity 140ms, transform 180ms var(--ease-out), visibility 0s 180ms;
+    transition:
+      opacity var(--dur-2) var(--ease-out),
+      transform var(--dur-2) var(--ease-out),
+      visibility 0s var(--dur-2);
   }
 
   .app[data-mobile] .search__panel[data-open] {
@@ -556,28 +679,39 @@
   }
 
   .app[data-mobile] .search__head {
-    height: 40px;
-    padding-inline: 4px;
+    height: 44px;
+    padding-inline: var(--sp-1);
   }
 
   .app[data-mobile] .search__label {
-    font-size: var(--fs-15);
-    font-weight: var(--fw-semibold);
+    font-size: var(--fs-16);
+    font-weight: var(--fw-bold);
     color: var(--c-text);
   }
 
   .app[data-mobile] .search__chips {
-    padding-inline: 4px;
+    padding-inline: var(--sp-1);
   }
 
   .app[data-mobile] :is(.hotlist__item, .suggest__item) {
-    height: 44px;
-    padding-inline: 4px;
+    height: 48px;
+    padding-inline: var(--sp-1);
     color: var(--c-text);
   }
 
+  .app[data-mobile] .hotlist__item {
+    gap: var(--sp-2);
+    font-weight: var(--fw-medium);
+  }
+
   .app[data-mobile] .hotlist__rank {
+    width: 20px;
     color: var(--c-text-3);
+  }
+
+  .app[data-mobile] .suggest__item + .suggest__item {
+    border-top: 1px solid var(--c-line);
+    border-radius: 0;
   }
 
   .app[data-mobile] .hotlist > :nth-child(-n + 3) .hotlist__rank {
@@ -592,100 +726,148 @@
     grid-template-rows: none;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-flow: row;
+    gap: 0 var(--sp-3);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .hotlist__item:nth-child(n + 3) {
+    border-top: 1px solid var(--c-line);
+    border-radius: 0;
   }
 
   .app[data-mobile] .search__chips .chip {
-    min-height: 36px;
+    min-height: 40px;
+    padding-inline: 14px;
+    font-size: var(--fs-14);
+    color: var(--c-text);
   }
 
   .app[data-mobile] :is(.search__head, .section__head, .page__tools) .text-btn {
     min-width: 44px;
-    min-height: 40px;
+    min-height: 44px;
     justify-content: center;
-    margin-block: -6px;
+    margin-block: -8px;
+    color: var(--c-text-2);
   }
 
-  /* ── Phone Bottom Tab Bar ── */
+  /* Keep the entire quarter of the dock tappable, including its edges. */
   .app[data-mobile] .bottom-nav {
     position: fixed;
-    right: 0;
-    bottom: 0;
-    left: 0;
+    right: calc(var(--sar) + var(--sp-3));
+    bottom: var(--dock-inset);
+    left: calc(var(--sal) + var(--sp-3));
     z-index: var(--z-topbar);
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    align-items: center;
-    height: var(--bottom-nav-h);
-    padding: 0 var(--sar) var(--sab) var(--sal);
-    background: var(--c-surface);
-    border-top: 1px solid var(--c-line);
+    max-width: 460px;
+    height: var(--dock-height);
+    margin-inline: auto;
+    padding: var(--sp-1);
+    background: var(--c-raised);
+    border-radius: var(--r-full);
+    box-shadow: inset 0 0 0 1px var(--c-line), 0 6px 20px rgb(0 0 0 / 0.22);
+  }
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    .app[data-mobile]:not([data-platform='android']) .bottom-nav {
+      background: var(--c-glass);
+      -webkit-backdrop-filter: var(--blur-soft);
+      backdrop-filter: var(--blur-soft);
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .app[data-mobile]:not([data-platform='android']) .topbar[data-scrolled]::before,
+    .app[data-mobile]:not([data-platform='android']) .bottom-nav {
+      background: var(--c-surface);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   .app[data-mobile] .bottom-nav__item {
-    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     align-items: center;
     justify-content: center;
-    height: 100%;
-    min-height: 46px;
-    color: var(--c-text-3);
-    /* Navigation is instant on mobile; any eased highlight lags behind the page switch
-       and feels sticky. Only the press release fades, with no transform/scale. */
-    transition: opacity 90ms linear;
+    color: var(--c-text-2);
+    border-radius: var(--r-full);
+    touch-action: manipulation;
+    transition: opacity var(--dur-1);
   }
 
   .app[data-mobile] .bottom-nav__item .icon {
-    --icon: 22px;
-  }
-
-  .app[data-mobile] .tablet-rail__item .icon {
-    transition: transform 180ms var(--ease-out);
+    --icon: 23px;
   }
 
   .app[data-mobile] :is(.bottom-nav__item, .tablet-rail__item)[aria-current] .icon {
     stroke-width: 2.1;
   }
 
-  .app[data-mobile] .bottom-nav__item[aria-current] .icon {
-    transform: none;
-  }
-
   .app[data-mobile] .bottom-nav__label {
     font-size: 11px;
-    font-weight: var(--fw-medium);
-    line-height: 1.1;
+    font-weight: var(--fw-semibold);
+    line-height: 1.15;
   }
 
   .app[data-mobile] .bottom-nav__item[aria-current='page'] {
     color: var(--c-accent);
+    background: var(--c-accent-soft);
   }
 
-  /* ── Phone 16:9 Rounded Hero Carousel Banner ── */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .app[data-mobile] .bottom-nav__item {
+      flex-direction: row;
+      gap: 6px;
+    }
+
+    .app[data-mobile] .bottom-nav__label {
+      font-size: var(--fs-13);
+    }
+  }
+
+  /* The caption and pager have separate space, even with a two-line title. */
   .app[data-mobile] .m-hero {
+    --hero-pad: var(--sp-4);
+    --hero-bottom: var(--hero-pad);
+    --hero-play: 42px;
     position: relative;
     margin: var(--sp-1) var(--gutter) 0;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
+    will-change: transform;
+    transition: transform var(--dur-3) var(--ease-out);
   }
 
-  .app[data-mobile] .m-hero.skel {
-    aspect-ratio: 16 / 9;
-    border-radius: var(--r-md);
+  .app[data-mobile] .m-hero[data-paused] {
+    transition: none;
+  }
+
+  .app[data-mobile] .m-hero[data-paged] {
+    --hero-bottom: 38px;
+  }
+
+  .app[data-mobile] .m-hero.skel,
+  .app[data-mobile] .m-hero__card {
+    aspect-ratio: 3 / 2;
+    border-radius: var(--r-lg);
   }
 
   .app[data-mobile] .m-hero__card {
     position: relative;
     display: block;
     width: 100%;
-    aspect-ratio: 16 / 9;
     overflow: hidden;
-    background: var(--c-surface);
-    border-radius: var(--r-lg);
+    background: linear-gradient(145deg, var(--ink-700), var(--c-surface));
+    box-shadow: var(--sh-2);
+  }
+
+  .app[data-mobile] .m-hero__card:active .m-hero__play {
+    transform: scale(var(--press-scale, 0.94));
+    transition-duration: var(--dur-1);
   }
 
   .app[data-mobile] .m-hero .hero__slide {
-    transition: opacity 320ms var(--ease-in-out);
+    transition: opacity var(--dur-4) var(--ease-in-out);
   }
 
   .app[data-mobile] .m-hero .hero__img {
@@ -720,91 +902,123 @@
     inset: 0;
     z-index: 1;
     pointer-events: none;
-    background: linear-gradient(
-      to top,
-      rgb(var(--ink-rgb) / 0.88) 0%,
-      rgb(var(--ink-rgb) / 0.45) 36%,
-      rgb(var(--ink-rgb) / 0) 70%
-    );
+    background:
+      linear-gradient(0deg, rgb(5 6 9 / 0.94), rgb(5 6 9 / 0.58) 26%, transparent 68%),
+      linear-gradient(35deg, rgb(5 6 9 / 0.54), transparent 56%);
   }
 
   .app[data-mobile] .m-hero__caption {
     position: absolute;
-    right: 14px;
-    bottom: 14px;
-    left: 14px;
+    right: calc(var(--hero-pad) + var(--hero-play) + var(--sp-3));
+    bottom: var(--hero-bottom);
+    left: var(--hero-pad);
     z-index: 2;
-    min-width: 0;
+    text-shadow: var(--text-shadow-media);
   }
 
   .app[data-mobile] .m-hero__title {
+    display: -webkit-box;
     overflow: hidden;
-    font-size: var(--fs-18);
+    overflow-wrap: anywhere;
+    font-size: var(--fs-display-1);
     font-weight: var(--fw-bold);
-    line-height: 1.3;
+    line-height: 1.23;
     color: var(--paper-50);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-shadow: 0 1px 6px rgb(0 0 0 / 0.52);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 
   .app[data-mobile] .m-hero__sub {
     display: flex;
-    gap: 6px;
+    gap: var(--sp-2);
     align-items: center;
-    min-width: 0;
-    margin-top: 4px;
-    margin-right: 120px;
-    font-size: var(--fs-12);
-    color: rgb(var(--paper-rgb) / 0.8);
+    margin-top: 6px;
+    font-size: var(--fs-13);
+    color: rgb(255 255 255 / 0.87);
+  }
+
+  .app[data-mobile] .m-hero__sub:empty {
+    display: none;
   }
 
   .app[data-mobile] .m-hero__meta {
     flex-wrap: nowrap;
     min-width: 0;
     overflow: hidden;
-    font-size: var(--fs-12);
+    font-size: inherit;
+    color: inherit;
     white-space: nowrap;
   }
 
-  .app[data-mobile] .m-hero__meta > * + *::before {
-    margin-inline: 5px;
+  .app[data-mobile] .meta {
+    column-gap: var(--sp-2);
   }
 
-  .app[data-mobile] .m-hero__tag {
+  .app[data-mobile] .meta > * + *::before {
+    content: none;
+  }
+
+  .app[data-mobile] .m-hero__tag,
+  .app[data-mobile] .m-hero__meta > :last-child {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .app[data-mobile] .m-hero__play {
+    transition: transform var(--dur-2) var(--ease-out);
+    position: absolute;
+    right: var(--hero-pad);
+    bottom: var(--hero-bottom);
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: var(--hero-play);
+    height: var(--hero-play);
+    padding-left: 2px;
+    color: var(--c-on-primary);
+    background: var(--c-primary);
+    border-radius: var(--r-full);
+    box-shadow: var(--sh-2);
+  }
+
   .app[data-mobile] .m-hero__dots {
     position: absolute;
-    right: 6px;
-    bottom: 2px;
+    bottom: 0;
+    left: 50%;
     z-index: 4;
     display: flex;
-    align-items: center;
+    max-width: 100%;
+    transform: translateX(-50%);
   }
 
   .app[data-mobile] .m-hero__dot {
     position: relative;
-    width: 24px;
-    height: 40px;
+    width: 26px;
+    height: 38px;
+    touch-action: manipulation;
   }
 
   .app[data-mobile] .m-hero__dot::before,
   .app[data-mobile] .m-hero__dot .hero__timer {
     position: absolute;
-    inset: 0 3px;
-    height: 4px;
-    margin-block: auto;
+    inset: 0;
+    width: 22px;
+    height: 5px;
+    margin: auto;
     border-radius: var(--r-full);
     scale: none;
   }
 
   .app[data-mobile] .m-hero__dot::before {
     content: '';
-    background: rgb(var(--paper-rgb) / 0.5);
+    width: 5px;
+    background: rgb(255 255 255 / 0.55);
+  }
+
+  .app[data-mobile] .m-hero__dot[data-active]::before {
+    width: 22px;
+    background: rgb(255 255 255 / 0.34);
   }
 
   .app[data-mobile] .m-hero__dot .hero__timer {
@@ -822,29 +1036,23 @@
   /* Contained, swipeable tablet feature; shelves remain visible below it. */
   .app[data-mobile][data-form-factor='tablet'] .m-hero__card,
   .app[data-mobile][data-form-factor='tablet'] .m-hero.skel {
-    height: clamp(180px, 30vh, 280px);
-    height: clamp(180px, 30svh, 280px);
+    height: clamp(216px, 31vh, 340px);
+    height: clamp(216px, 31svh, 340px);
     aspect-ratio: auto;
-    border-radius: var(--r-lg);
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .m-hero__caption {
-    right: 22px;
-    bottom: 18px;
-    left: 22px;
+  .app[data-mobile][data-form-factor='tablet'] .m-hero {
+    --hero-pad: var(--sp-6);
+    --hero-play: 48px;
+    --fs-display-1: clamp(26px, 3vw, 36px);
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .m-hero__title {
-    font-size: 22px;
-  }
-
-  .app[data-mobile][data-form-factor='tablet'] .m-hero__sub,
-  .app[data-mobile][data-form-factor='tablet'] .m-hero__meta {
-    font-size: var(--fs-13);
+  .app[data-mobile][data-form-factor='tablet'] .m-hero[data-paged] {
+    --hero-bottom: 46px;
   }
 
   .app[data-mobile][data-form-factor='tablet'] .m-hero__sub {
-    margin-right: 180px;
+    font-size: var(--fs-14);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .m-hero-layout {
@@ -878,22 +1086,18 @@
     .app[data-mobile][data-form-factor='tablet'] .m-hero-layout .m-hero__card,
     .app[data-mobile][data-form-factor='tablet'] .m-hero-layout .m-hero.skel {
       height: 100%;
-      min-height: 240px;
-      box-shadow: 0 24px 58px -36px rgb(0 0 0 / 0.9);
+      min-height: 266px;
     }
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side {
       display: flex;
       flex-direction: column;
       min-width: 0;
-      padding: 10px 12px;
+      padding: var(--sp-2) var(--sp-4);
       overflow: hidden;
-      background:
-        linear-gradient(180deg, rgb(var(--paper-rgb) / 0.025), transparent 45%),
-        var(--c-surface);
-      border: 1px solid var(--c-line);
+      background: var(--c-surface);
       border-radius: var(--r-lg);
-      box-shadow: 0 24px 58px -36px rgb(0 0 0 / 0.9);
+      box-shadow: var(--sh-surface);
     }
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__head {
@@ -902,17 +1106,18 @@
       gap: var(--sp-2);
       align-items: center;
       justify-content: space-between;
-      min-height: 28px;
-      padding-bottom: var(--sp-2);
-      font-size: var(--fs-14);
-      font-weight: var(--fw-semibold);
+      min-height: 44px;
+      margin-bottom: var(--sp-1);
+      font-size: var(--fs-16);
+      font-weight: var(--fw-bold);
       border-bottom: 1px solid var(--c-line);
     }
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__head .text-btn {
-      font-size: var(--fs-12);
+      min-width: 44px;
+      font-size: var(--fs-13);
       font-weight: var(--fw-medium);
-      color: var(--c-text-3);
+      color: var(--c-text-2);
     }
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__list {
@@ -925,16 +1130,15 @@
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__item {
       display: grid;
-      grid-template-columns: 18px 24px minmax(0, 1fr) auto;
+      grid-template-columns: 18px 24px minmax(0, 1fr) max-content;
       gap: 8px;
       align-items: center;
-      min-height: 38px;
-      padding: 3px 4px;
+      min-height: 46px;
+      padding-block: 4px;
       border-radius: var(--r-sm);
-      transition: background var(--dur-1);
     }
 
-    .app[data-mobile][data-form-factor='tablet'] .m-hero-side__item:hover {
+    .app[data-mobile][data-form-factor='tablet'] .m-hero-side__item:active {
       background: var(--c-fill);
     }
 
@@ -942,7 +1146,7 @@
       font-size: var(--fs-12);
       font-weight: var(--fw-semibold);
       font-variant-numeric: tabular-nums;
-      color: var(--c-text-4);
+      color: var(--c-text-3);
       text-align: center;
     }
 
@@ -971,8 +1175,8 @@
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__title {
       overflow: hidden;
-      font-size: var(--fs-12);
-      font-weight: var(--fw-medium);
+      font-size: var(--fs-14);
+      font-weight: var(--fw-semibold);
       line-height: var(--lh-snug);
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -980,7 +1184,7 @@
 
     .app[data-mobile][data-form-factor='tablet'] .m-hero-side__sub {
       overflow: hidden;
-      font-size: 11.5px;
+      font-size: var(--fs-12);
       line-height: var(--lh-snug);
       color: var(--c-text-3);
       text-overflow: ellipsis;
@@ -995,14 +1199,8 @@
     }
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .m-hero__dots {
-    right: 20px;
-    bottom: 8px;
-    gap: 0;
-  }
-
   .app[data-mobile][data-form-factor='tablet'] .m-hero__dot {
-    width: 36px;
+    width: 32px;
     height: 44px;
   }
 
@@ -1015,21 +1213,12 @@
   }
 
   .app[data-mobile][data-form-factor='tablet'] .section__title {
-    font-size: var(--fs-18);
+    font-size: var(--fs-20);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .section__head {
     min-height: 24px;
     margin-bottom: var(--sp-3);
-  }
-
-  .app[data-mobile][data-form-factor='tablet'] .card__title {
-    margin-top: var(--sp-2);
-    font-size: var(--fs-14);
-  }
-
-  .app[data-mobile][data-form-factor='tablet'] .card__sub {
-    font-size: var(--fs-12);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .grid {
@@ -1038,6 +1227,68 @@
 
   .app[data-mobile][data-form-factor='tablet'] .rank {
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    row-gap: var(--shelf-gap);
+  }
+
+  /* Fit all three boards in the content area when the hero has no sidebar. */
+  @media (max-width: 900px) {
+    .app[data-mobile][data-form-factor='tablet'] .rank {
+      grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+      column-gap: 14px;
+    }
+
+    .app[data-mobile][data-form-factor='tablet'] .rank__item {
+      grid-template-columns: 16px 28px minmax(0, 1fr) max-content;
+      gap: 6px;
+      padding: 7px 0;
+      margin-inline: 0;
+    }
+
+    .app[data-mobile][data-form-factor='tablet'] .rank__title {
+      margin-bottom: 6px;
+      font-size: var(--fs-18);
+    }
+
+    .app[data-mobile][data-form-factor='tablet'] :is(.rank__num, .rank__name) {
+      font-size: var(--fs-14);
+    }
+
+    .app[data-mobile][data-form-factor='tablet'] :is(.rank__sub, .rank__score) {
+      font-size: var(--fs-12);
+    }
+  }
+
+  @media (max-width: 720px), (max-height: 720px) {
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .tablet-rail__item {
+      min-height: 56px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .tablet-rail__item .icon {
+      --icon: 22px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .m-hero {
+      --hero-pad: 22px;
+      --hero-play: 46px;
+      --fs-display-1: clamp(25px, 2.85vw, 34px);
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .m-hero__card,
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .m-hero.skel {
+      max-height: 320px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .m-hero-side {
+      padding-block: var(--sp-1);
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .m-hero-side__item {
+      min-height: 44px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .shelf--wide {
+      --card-w: 246px;
+    }
   }
 
   /* ── Phone Tabbed Rank Board ── */
@@ -1045,8 +1296,8 @@
     margin-inline: var(--gutter);
     padding: var(--sp-3) var(--sp-3) var(--sp-2);
     background: var(--c-surface);
-    border: 1px solid var(--c-line);
     border-radius: var(--r-lg);
+    box-shadow: var(--sh-surface);
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-rank__head {
@@ -1069,15 +1320,12 @@
 
   .app[data-mobile][data-form-factor='phone'] .m-rank__tab {
     flex: none;
-    height: 36px;
-    padding-inline: 9px;
+    height: 42px;
+    padding-inline: 10px;
     font-size: var(--fs-14);
     font-weight: var(--fw-medium);
     color: var(--c-text-3);
-    border-radius: var(--r-full);
-    transition:
-      color var(--dur-1),
-      background var(--dur-1);
+    border-radius: var(--r-md);
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-rank__tab[data-active] {
@@ -1088,7 +1336,8 @@
 
   .app[data-mobile][data-form-factor='phone'] .m-rank__more {
     flex: none;
-    font-size: var(--fs-12);
+    min-height: 44px;
+    font-size: var(--fs-13);
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-rank .rank__item {
@@ -1116,45 +1365,91 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-rank .rank__name {
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
+    font-weight: var(--fw-semibold);
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-rank .rank__sub {
-    font-size: 11.5px;
-  }
-
-  /* ── Phone Card Typography & Tight Radius ── */
-  .app[data-mobile][data-form-factor='phone'] .card__media,
-  .app[data-mobile][data-form-factor='phone'] .poster {
-    border-radius: 10px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .card__title {
-    margin-top: 7px;
-    font-size: var(--fs-14);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .card__sub {
     font-size: var(--fs-12);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .card__score {
-    right: 5px;
-    bottom: 5px;
-    padding: 1px 5px;
-    font-size: 11.5px;
-    line-height: 1.3;
-    background: rgb(14 13 11 / 0.68);
-    border-radius: 4px;
-    text-shadow: none;
+  /* Contain poster overlays below sheets and exclude the permanent desktop vignette. */
+  .app[data-mobile] .card {
+    isolation: isolate;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .card__status {
-    bottom: 5px;
-    left: 5px;
-    max-width: calc(100% - 46px);
-    font-size: 10.5px;
-    text-shadow: 0 1px 3px rgb(0 0 0 / 0.85);
+  .app[data-mobile] .card__media {
+    box-shadow: var(--sh-1);
+  }
+
+  .app[data-mobile] .card__media::after {
+    /* Older WebViews ignore inset with auto and retain the desktop top: 46%. */
+    top: auto;
+    bottom: 0;
+    height: 48px;
+    background: linear-gradient(transparent, rgb(0 0 0 / 0.86));
+  }
+
+  .app[data-mobile] .card__media:not([data-status])::after {
+    content: none;
+  }
+
+  .app[data-mobile] .card__title {
+    margin-top: var(--sp-2);
+    font-size: var(--fs-14);
+    font-weight: var(--fw-semibold);
+  }
+
+  .app[data-mobile] .card__score {
+    right: 6px;
+    bottom: 6px;
+    padding: 2px 5px;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-bold);
+    line-height: 1.25;
+    background: rgb(7 8 10 / 0.8);
+    border-radius: var(--r-xs);
+  }
+
+  .app[data-mobile] .card__status {
+    bottom: 7px;
+    left: 6px;
+    max-width: calc(100% - 12px);
+    font-size: 11px;
+    font-weight: var(--fw-medium);
+    text-shadow: 0 1px 3px #000, 0 0 5px #000;
+  }
+
+  .app[data-mobile] .card__status:not(:last-child) {
+    max-width: calc(100% - 48px);
+  }
+
+  .app[data-mobile] .card__media .tag {
+    top: 6px;
+    left: 6px;
+    max-width: calc(100% - 12px);
+    overflow: hidden;
+    background: rgb(7 8 10 / 0.8);
+    backdrop-filter: none;
+  }
+
+  .app[data-mobile] .card__fallback {
+    padding: var(--sp-3);
+    font-size: var(--fs-15);
+    letter-spacing: 0.08em;
+    overflow-wrap: anywhere;
+  }
+
+  /* Keep the portrait independent of the image's intrinsic height and :has support. */
+  .app[data-mobile] .cast__avatar {
+    position: relative;
+    grid-template: 100% / 100%;
+  }
+
+  .app[data-mobile] .cast__avatar > .img {
+    position: absolute;
+    inset: 0;
+    transition: none;
   }
 
   /* ── Phone Cast Strip: horizontal scroll ── */
@@ -1192,13 +1487,20 @@
     font-size: 11px;
   }
 
-  /* ── Phone Best Match Feature Banner (Search) ── */
+  /* Best match sits on a single inset surface above the rest of the results. */
+  .app[data-mobile] .feature {
+    padding: var(--sp-4);
+    margin-bottom: var(--shelf-gap);
+    background: var(--c-surface);
+    border: none;
+    border-radius: var(--r-lg);
+    box-shadow: var(--sh-surface);
+  }
+
   .app[data-mobile][data-form-factor='phone'] .feature {
-    grid-template-columns: 96px minmax(0, 1fr);
+    grid-template-columns: clamp(80px, 24vw, 112px) minmax(0, 1fr);
     gap: var(--sp-3);
-    align-items: start;
-    padding-bottom: var(--sp-4);
-    margin-bottom: var(--sp-4);
+    padding: var(--sp-3);
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__title {
@@ -1207,10 +1509,27 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__meta {
-    margin-top: 4px;
+    margin-top: 6px;
     font-size: var(--fs-12);
+    row-gap: var(--sp-05);
   }
 
+  .app[data-mobile] .library-failures .setrow__value {
+    display: block;
+    margin-top: var(--sp-1);
+  }
+
+  .app[data-mobile] :is(.search-warning, .library-failures) {
+    padding: var(--sp-3) var(--sp-4);
+    background: var(--c-surface);
+    border-radius: var(--r-md);
+    overflow-wrap: anywhere;
+  }
+
+  .app[data-mobile] .search-warning .setrow__label {
+    font-size: var(--fs-13);
+    color: var(--c-text-2);
+  }
   .app[data-mobile][data-form-factor='phone'] .library-failures .setrow {
     flex-wrap: wrap;
     padding-block: var(--sp-3);
@@ -1233,72 +1552,228 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__actions {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-2);
     margin-top: var(--sp-3);
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__actions .btn {
-    height: 40px;
-    padding-inline: var(--sp-3);
-    font-size: var(--fs-13);
+    min-width: 0;
+    height: 44px;
+    padding-inline: var(--sp-1);
+    font-size: var(--fs-14);
+    font-weight: var(--fw-semibold);
+    border-radius: var(--r-md);
   }
 
-  /* ── Phone Dialogs, Menus & Toasts ── */
-  .app[data-mobile][data-form-factor='phone'] .dialog-shell,
-  :root[data-mobile][data-form-factor='phone'] .dialog-shell {
-    padding: var(--sp-4);
+  .app[data-mobile] .feature__actions .btn > .icon {
+    margin-left: 0;
+    --icon: 16px;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .dialog,
+  .app[data-mobile] .empty {
+    align-content: center;
+    gap: var(--sp-3);
+    padding-block: clamp(32px, 9vh, 88px);
+  }
+
+  .app[data-mobile] .page > .empty:only-of-type {
+    min-height: calc(60vh - var(--bar-h));
+  }
+
+  .app[data-mobile] .empty > .icon {
+    width: 64px;
+    height: 64px;
+    padding: 16px;
+    color: var(--c-text-2);
+    background: var(--c-fill);
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile] .empty[role='alert'] > .icon {
+    color: var(--c-danger);
+    background: var(--c-danger-soft);
+  }
+
+  .app[data-mobile] .empty__text {
+    max-width: 26em;
+    color: var(--c-text-2);
+    line-height: var(--lh-normal);
+    overflow-wrap: anywhere;
+  }
+
+  .app[data-mobile] .empty .btn {
+    min-width: 100px;
+    min-height: 44px;
+    font-weight: var(--fw-semibold);
+  }
+
+  .app[data-mobile] .list-end {
+    padding-top: var(--shelf-gap);
+    color: var(--c-text-3);
+  }
+
+  /* Dialogs and menus can mount in body or inside the fullscreen player. */
+  :root[data-mobile] .menu {
+    padding: 6px;
+    box-shadow: var(--sh-3);
+  }
+
+  :root[data-mobile] .menu__item {
+    height: 44px;
+    border-radius: var(--r-md);
+  }
+
+  :root[data-mobile] .menu__item:is([data-selected], [data-checked]) {
+    background: var(--c-accent-soft);
+    font-weight: var(--fw-semibold);
+  }
+
+  :root[data-mobile] .menu__item:active {
+    background: var(--c-fill-2);
+  }
+
+  :root[data-mobile] .dialog-shell,
+  :root[data-mobile] .dialog-viewport {
+    padding: max(var(--sat), 16px) max(var(--sar), 16px) max(var(--sab), 16px) max(var(--sal), 16px);
+  }
+
   :root[data-mobile][data-form-factor='phone'] .dialog:not(.route-settings__dialog) {
     width: min(360px, 100%);
     padding: var(--sp-5);
   }
 
-  :root[data-mobile][data-form-factor='phone'] .toast-viewport {
-    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px)) + var(--sp-6));
-    max-width: calc(100vw - var(--sp-8));
+  :root[data-mobile] .dialog-shell > .dialog:not(.about-document) {
+    width: min(340px, 100%);
+    max-height: 100%;
+    overflow-y: auto;
+    text-align: center;
   }
 
-  :root[data-mobile][data-form-factor='phone'][data-bottom-nav] .toast-viewport {
-    bottom: calc(58px + max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px)) + var(--sp-4));
+  :root[data-mobile] .about-document__head .btn {
+    min-height: 44px;
   }
 
-  :root[data-mobile][data-form-factor='phone'] .toast {
+  :root[data-mobile] .dialog-shell .dialog__actions .btn {
+    flex: 1;
+    height: 44px;
+    font-weight: var(--fw-semibold);
+    border-radius: var(--r-md);
+  }
+
+  :root[data-mobile] .dialog-shell .btn--ghost {
+    color: var(--c-text);
+    background: var(--c-fill-2);
+  }
+
+  :root[data-mobile] .dialog-shell .btn--danger {
+    color: var(--c-danger);
+    background: var(--c-danger-soft);
+  }
+
+  :root[data-mobile] .toast-viewport {
+    bottom: calc(var(--sab) + var(--sp-6));
+    width: max-content;
+    max-width: min(460px, calc(100vw - var(--sp-8)));
+  }
+
+  :root[data-mobile][data-bottom-nav] .toast-viewport {
+    bottom: calc(var(--bottom-nav-h) + var(--sp-3));
+  }
+
+  :root[data-mobile] .toast {
     height: auto;
-    min-height: 40px;
+    min-height: 44px;
     max-width: 100%;
     padding: 10px var(--sp-4);
-    font-size: var(--fs-13);
-    line-height: 1.4;
+    font-size: var(--fs-14);
+    line-height: var(--lh-snug);
     text-align: center;
     white-space: normal;
+    overflow-wrap: anywhere;
+    border-radius: var(--r-lg);
+    backdrop-filter: none;
+  }
+
+  :root[data-mobile] .toast__action {
+    flex: none;
+    min-height: 44px;
+    margin-block: -10px;
+    color: var(--c-accent);
   }
 }
 
 @layer pages {
-  .app[data-mobile] .cloud-drives__status {
+  :root[data-mobile][data-form-factor='tablet'] :is(.route-settings__viewport, .cloud-drives__credential-viewport) {
+    grid-template-rows: minmax(0, 1fr);
+    padding: max(16px, var(--sat)) max(16px, var(--sar)) max(16px, var(--sab), var(--android-ime, 0px) + 12px) max(16px, var(--sal));
+  }
+
+  :root[data-mobile][data-form-factor='tablet'] .route-settings__add textarea.route-settings__input {
+    max-height: max(80px, (100vh - var(--panel-bottom) - var(--sat)) / 3);
+  }
+
+  :root[data-mobile] .route-settings__header {
+    gap: var(--sp-2);
+    padding: 10px var(--sp-2) 10px var(--sp-5);
+  }
+
+  :root[data-mobile] .route-settings__header .icon-btn:first-child {
+    margin-left: calc(-1 * var(--sp-3));
+  }
+
+  :root[data-mobile] .route-settings__header :is(.btn, .icon-btn) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  :root[data-mobile] .route-settings__body .setrow {
+    min-height: 54px;
+  }
+
+  :root[data-mobile] .route-settings__input {
+    min-height: 44px;
+    line-height: var(--lh-normal);
+    background: var(--c-fill);
+    transition: border-color var(--dur-2) var(--ease-out);
+  }
+
+  :root[data-mobile] .route-settings__input:focus {
+    border-color: rgb(var(--bamboo-rgb) / 0.6);
+  }
+
+  :root[data-mobile] .route-settings__input::placeholder {
+    color: var(--c-text-3);
+  }
+
+  :root[data-mobile] .route-settings__actions .btn {
+    min-height: 44px;
+    padding-inline: var(--sp-3);
+    border-radius: var(--r-md);
+  }
+
+  :root[data-mobile] .cloud-drives__status {
     display: block;
     margin-top: 4px;
     font-size: 12px;
   }
 
-  .app[data-mobile] .cloud-drives__row {
+  :root[data-mobile] .cloud-drives__row {
     flex-wrap: wrap;
     gap: 8px;
   }
 
-  .app[data-mobile] .cloud-drives__row .route-settings__actions {
+  :root[data-mobile] .cloud-drives__row .route-settings__actions {
     flex-wrap: wrap;
     justify-content: flex-end;
   }
 
-  .app[data-mobile] .drpy-group__head {
+  :root[data-mobile] .drpy-group__head {
     flex-wrap: wrap;
   }
 
-  .app[data-mobile] .route-settings__actions--wrap {
+  :root[data-mobile] .route-settings__actions--wrap {
     flex: 1 1 100%;
     justify-content: flex-start;
   }
@@ -1359,17 +1834,40 @@
     align-items: center;
   }
 
-  .app[data-mobile][data-form-factor='tablet'] :is(.page__title, .tabs--title .tabs__tab) {
+  .app[data-mobile][data-form-factor='tablet'] .page__head--person .page__kicker {
+    display: none;
+  }
+
+  .app[data-mobile][data-form-factor='tablet'] .page__title,
+  .app[data-mobile][data-form-factor='tablet'] .tabs--title .tabs__tab {
     font-size: 22px;
+  }
+
+  .app[data-mobile] .tabs--title {
+    gap: var(--sp-6);
+  }
+
+  .app[data-mobile] .tabs--title .tabs__tab {
+    height: 44px;
+    letter-spacing: 0;
+    color: var(--c-text-3);
+  }
+
+  .app[data-mobile] .tabs--title .tabs__tab[data-active] {
+    color: var(--c-text);
   }
 
   .app[data-mobile] .tabs--title .tabs__indicator {
     bottom: 0;
+    width: 20px;
+    translate: none;
+    transform: translateX(calc(var(--active-tab-left) + var(--active-tab-width) / 2 - 10px));
+    transition: transform var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile] .tabs--plain .tabs__tab {
     flex: none;
-    min-height: 40px;
+    min-height: 44px;
   }
 
   .app[data-mobile] .tabs--plain .tabs__tab[data-active] {
@@ -1380,7 +1878,7 @@
   .app[data-mobile][data-form-factor='tablet'] .filters__panel {
     display: grid;
     grid-template-rows: 1fr;
-    transition: grid-template-rows 200ms var(--ease-out), opacity 160ms var(--ease-out);
+    transition: grid-template-rows var(--dur-3) var(--ease-out), opacity var(--dur-2);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .filters__panel > div {
@@ -1393,7 +1891,10 @@
     pointer-events: none;
     visibility: hidden;
     opacity: 0;
-    transition: grid-template-rows 200ms var(--ease-out), opacity 140ms, visibility 0s 200ms;
+    transition:
+      grid-template-rows var(--dur-3) var(--ease-out),
+      opacity var(--dur-1),
+      visibility 0s var(--dur-3);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .filters {
@@ -1403,6 +1904,7 @@
     padding: 6px 12px 6px 18px;
     background: var(--c-surface);
     border-radius: var(--r-lg);
+    box-shadow: var(--sh-surface);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .filters__row {
@@ -1461,7 +1963,8 @@
     font-size: var(--fs-14);
     font-variant-numeric: tabular-nums;
     scroll-snap-align: start;
-    scroll-margin-inline: 3px;
+    scroll-margin-left: 3px;
+    scroll-margin-right: 3px;
     background: transparent;
     border-block: 5px solid transparent;
     border-radius: 15px;
@@ -1488,7 +1991,7 @@
 
   .app[data-mobile][data-form-factor='tablet'] .filters__expand .icon {
     translate: none;
-    transition: transform 180ms var(--ease-out);
+    transition: transform var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .filters__expand[aria-expanded='true'] .icon {
@@ -1529,15 +2032,15 @@
     translate: none;
   }
 
-  /* ── Phone Channel Filters: sleek compact horizontal rows ── */
+  /* Sort order has its own segmented control above the independent facets. */
   .app[data-mobile][data-form-factor='phone'] .filters {
-    gap: 3px;
+    gap: 0;
     padding-inline: 0;
-    margin-bottom: var(--sp-3);
+    margin-bottom: var(--sp-4);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__row {
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     align-items: center;
     min-width: 0;
     padding-left: var(--gutter);
@@ -1545,9 +2048,8 @@
 
   .app[data-mobile][data-form-factor='phone'] .filters__label {
     width: auto;
-    min-width: 28px;
-    font-size: var(--fs-12);
-    line-height: 36px;
+    min-width: 30px;
+    font-size: var(--fs-13);
     color: var(--c-text-3);
   }
 
@@ -1568,17 +2070,49 @@
 
   .app[data-mobile][data-form-factor='phone'] .filters__chips .chip {
     flex: none;
-    height: 36px;
-    padding-inline: 10px;
-    font-size: var(--fs-13);
+    min-width: 44px;
+    height: 42px;
+    padding: 0 11px;
+    justify-content: center;
+    font-size: var(--fs-14);
+    font-variant-numeric: tabular-nums;
     color: var(--c-text-2);
     background: transparent;
+    border-top: 5px solid transparent;
+    border-bottom: 5px solid transparent;
+    border-radius: var(--r-full);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__chips .chip[aria-pressed='true'] {
     font-weight: var(--fw-semibold);
     color: var(--c-accent);
-    background: var(--c-accent-soft);
+    background: var(--c-accent-soft) padding-box;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .filters__row--sort {
+    margin: 4px var(--gutter) var(--sp-2);
+    padding: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .filters__row--sort .filters__chips {
+    padding: 3px;
+    background: var(--c-surface);
+    border-radius: var(--r-md);
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .filters__row--sort .chip {
+    flex: 1;
+    height: 38px;
+    border: none;
+    border-radius: var(--r-sm);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .filters__row--sort .chip[aria-pressed='true'] {
+    color: var(--c-text);
+    background: var(--c-fill-2);
+    box-shadow: var(--sh-surface);
   }
 
   /* ── Phone Search Tabs ── */
@@ -1587,9 +2121,26 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-search-tabs {
-    padding: 0 var(--gutter) var(--sp-2);
+    padding: 0 var(--gutter) var(--sp-3);
     overflow-x: auto;
     scrollbar-width: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-search-tabs .tabs {
+    gap: var(--sp-1);
+    width: max-content;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-search-tabs .tabs__tab {
+    min-width: 52px;
+    padding-inline: var(--sp-3);
+    border-block: 4px solid transparent;
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-search-tabs .tabs__tab[data-active] {
+    background: var(--c-accent-soft) padding-box;
+    font-weight: var(--fw-semibold);
   }
 
   /* ── Tablet Detail Page ── */
@@ -1616,17 +2167,18 @@
     padding: var(--sp-3) var(--sp-4) var(--sp-1);
     margin-top: 0;
     background: var(--c-surface);
-    border: 1px solid var(--c-line);
     border-radius: var(--r-lg);
+    box-shadow: var(--sh-surface);
   }
 
   .app[data-mobile] .settings__body .setgroup__label {
     display: flex;
     gap: var(--sp-2);
     align-items: center;
-    padding: var(--sp-1) 0;
-    margin-bottom: var(--sp-1);
-    font-size: var(--fs-13);
+    min-height: 32px;
+    margin: 0;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-semibold);
     color: var(--c-text-2);
   }
 
@@ -1635,35 +2187,84 @@
   }
 
   .app[data-mobile] .settings__body :is(.select, .btn--sm) {
-    min-height: 36px;
-    min-width: 64px;
-    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: flex-end;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-medium);
+    font-variant-numeric: tabular-nums;
     border-radius: var(--r-md);
+    color: var(--c-accent);
+    background: transparent;
+    padding-inline: var(--sp-1) 0;
+  }
+
+  .app[data-mobile] .settings__body .select {
+    color: var(--c-text-2);
+  }
+
+  .app[data-mobile] .settings-menu-scrim.line-sheet__scrim {
+    background: transparent;
+    touch-action: none;
+  }
+
+  .app[data-mobile] .settings-menu {
+    position: fixed;
+    z-index: var(--z-popover);
+    top: 50vh;
+    width: 172px;
+    max-height: 46vh;
+    top: clamp(calc(var(--sat) + 8px + 23vh), var(--anchor-y), calc(77vh - var(--sab) - 8px));
+    transform: translateY(-50%);
+    overscroll-behavior: contain;
+    animation: fade-in var(--dur-1) var(--ease-out);
+  }
+
+  .app[data-mobile] .settings-menu .menu__item {
+    width: 100%;
+    text-align: left;
+    touch-action: manipulation;
+  }
+
+  .app[data-mobile] .settings-menu .menu__item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--c-accent);
+  }
+
+  .app[data-mobile] .settings__body :is(.select, .btn--sm):is(:active, [data-popup-open]) {
+    background: var(--c-fill);
   }
 
   .app[data-mobile] .settings__body .switch {
-    width: 46px;
-    height: 28px;
+    width: 50px;
+    height: 30px;
     touch-action: manipulation;
   }
 
   .app[data-mobile] .settings__body .switch::before {
     position: absolute;
-    inset: -8px;
+    inset: -7px 0;
     content: '';
   }
 
   .app[data-mobile] .settings__body .switch .switch__thumb {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     translate: none;
     transform: translateX(0);
     background: var(--paper-50);
-    transition: transform 200ms var(--ease-out);
+    transition: transform var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile] .settings__body .switch[data-checked] .switch__thumb {
-    transform: translateX(18px);
+    transform: translateX(20px);
+  }
+
+  .app[data-mobile] .settings__body .switch:active .switch__thumb {
+    transform: translateX(2px) scaleX(1.15);
+  }
+
+  .app[data-mobile] .settings__body .switch[data-checked]:active .switch__thumb {
+    transform: translateX(18px) scaleX(1.15);
   }
 
   @media (min-width: 880px) {
@@ -1681,11 +2282,12 @@
 
   .app[data-mobile][data-form-factor='phone'] .setrow {
     gap: var(--sp-3);
-    min-height: 54px;
+    min-height: 56px;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .setrow__label {
-    font-size: var(--fs-15);
+  .app[data-mobile] .settings__body .setrow__label {
+    font-size: var(--fs-16);
+    overflow-wrap: anywhere;
   }
 
   .app[data-mobile][data-form-factor='phone'] .about {
@@ -1738,7 +2340,7 @@
     height: 100%;
     background: var(--c-accent);
     border-radius: var(--r-full);
-    transition: width 160ms ease-out;
+    transition: width var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile][data-form-factor='phone'] .setrow--update {
@@ -1824,9 +2426,10 @@
   }
 
   .app[data-mobile] .mobile-watch__body {
+    isolation: isolate;
     height: 100%;
     overflow-x: hidden;
-    background: linear-gradient(180deg, rgb(var(--paper-rgb) / 0.045), transparent 200px);
+    background: linear-gradient(180deg, rgb(var(--paper-rgb) / 0.055), transparent 180px);
   }
 
   .app[data-mobile] .mobile-watch__ambient {
@@ -1886,7 +2489,7 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: var(--fs-20);
+    font-size: var(--fs-display-2);
     font-weight: var(--fw-bold);
     line-height: 1.3;
     color: var(--c-text);
@@ -1894,11 +2497,14 @@
 
   .app[data-mobile] .watch-fav {
     flex: none;
-    height: 38px;
+    height: 44px;
+    gap: 6px;
     padding-inline: 14px;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
+    font-weight: var(--fw-semibold);
     border-radius: var(--r-full);
     background: var(--c-fill);
+    box-shadow: inset 0 0 0 1px var(--c-line);
     backdrop-filter: none;
   }
 
@@ -1909,16 +2515,18 @@
   }
 
   .app[data-mobile] .watch-head__meta {
-    margin-top: 4px;
+    margin-top: 6px;
+    row-gap: var(--sp-1);
     font-size: var(--fs-13);
-  }
-
-  .app[data-mobile] .watch-head__meta > * + *::before {
-    margin-inline: 6px;
   }
 
   .app[data-mobile] .watch-head__meta > * {
     min-width: 0;
+  }
+
+  .app[data-mobile] .watch-summary {
+    margin-top: var(--sp-3);
+    overflow: hidden;
   }
 
   .app[data-mobile] .watch-summary__intro {
@@ -1926,7 +2534,6 @@
     display: flex;
     gap: var(--sp-2);
     align-items: center;
-    margin-top: 10px;
   }
 
   .app[data-mobile] .watch-summary__toggle {
@@ -1934,7 +2541,9 @@
     place-items: center;
     flex: none;
     width: 32px;
-    height: 36px;
+    height: 32px;
+    border-radius: var(--r-full);
+    background: var(--c-fill);
     margin-left: auto;
     color: var(--c-text-2);
     touch-action: manipulation;
@@ -1942,7 +2551,7 @@
 
   .app[data-mobile] .watch-summary__toggle::after {
     position: absolute;
-    inset: -4px 0;
+    inset: -6px 0;
     content: '';
   }
 
@@ -1955,13 +2564,17 @@
     transform: rotate(180deg);
   }
 
+  .app[data-mobile] .watch-summary__toggle[aria-expanded='true'] {
+    align-self: flex-start;
+  }
+
   .app[data-mobile] .watch-head .detail__synopsis {
     min-width: 0;
     overflow-wrap: anywhere;
     margin: 0;
     max-width: none;
     font-size: var(--fs-14);
-    line-height: 1.65;
+    line-height: 1.7;
     color: var(--c-text-2);
   }
 
@@ -1972,18 +2585,17 @@
 
   .app[data-mobile] .watch-head .credits {
     grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
+    gap: var(--sp-2);
     margin-top: var(--sp-3);
+    padding: var(--sp-3);
     font-size: var(--fs-13);
+    background: var(--c-fill);
+    border-radius: var(--r-md);
   }
 
   .app[data-mobile] .watch-head .credits dd {
     white-space: normal;
     line-height: var(--lh-normal);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .mobile-watch__body .section {
-    margin-top: var(--sp-5);
   }
 
   .app[data-mobile] .section__title-row {
@@ -2038,7 +2650,9 @@
     pointer-events: none;
   }
 
-  .app[data-mobile] :is(.episode-strip, .episode-sheet .eps-ranges, .player__panel .eps-ranges) {
+  .app[data-mobile] .episode-strip,
+  .app[data-mobile] .episode-sheet .eps-ranges,
+  .app[data-mobile] .player__panel .eps-ranges {
     --edges: linear-gradient(to right, transparent, #000 var(--gutter), #000 calc(100% - var(--gutter)), transparent);
     -webkit-mask-image: var(--edges);
     mask-image: var(--edges);
@@ -2072,11 +2686,12 @@
   .app[data-mobile] .episode-sheet {
     position: absolute;
     inset: 0;
+    z-index: var(--z-raised);
     display: flex;
     flex-direction: column;
-    padding: 6px var(--sar) var(--sab) var(--sal);
-    background: var(--c-bg);
-    animation: mobile-enter 200ms var(--ease-out);
+    padding: var(--sp-2) var(--sar) var(--sab) var(--sal);
+    background: var(--c-surface);
+    animation: mobile-enter var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile][data-form-factor='tablet'] .episode-sheet {
@@ -2087,7 +2702,8 @@
   }
 
   .app[data-mobile] .episode-picker__head {
-    padding: 0 var(--gutter) 4px;
+    padding: 0 var(--gutter) var(--sp-2);
+    min-height: 52px;
   }
 
   .app[data-mobile] .episode-picker__head .icon-btn {
@@ -2114,12 +2730,12 @@
     font-size: var(--fs-15);
     font-weight: var(--fw-semibold);
     color: var(--c-text);
-    background: rgb(var(--paper-rgb) / 0.075);
-    border-radius: 10px;
+    background: var(--c-fill);
+    border-radius: var(--r-md);
   }
 
   .app[data-mobile] .episode-picker__body .ep[data-watched] {
-    color: var(--c-text-2);
+    color: var(--c-text-3);
   }
 
   .app[data-mobile] .episode-picker__body .ep[data-current] {
@@ -2187,9 +2803,14 @@
   }
 
   .app[data-mobile] .watch-eps .ep {
-    border-radius: 12px;
+    border-radius: var(--r-md);
     font-weight: var(--fw-medium);
-    background: rgb(var(--paper-rgb) / 0.055);
+    color: var(--c-text);
+    background: var(--c-fill);
+  }
+
+  .app[data-mobile] .watch-eps .ep[data-watched] {
+    color: var(--c-text-3);
   }
 
   .app[data-mobile] .watch-eps .ep[data-current] {
@@ -2223,6 +2844,8 @@
     }
 
     .app[data-mobile][data-form-factor='phone'] .mobile-watch__body {
+      --gutter: 14px;
+      --fs-display-2: var(--fs-20);
       padding: 0 0 var(--sp-4);
       min-width: 0;
       min-height: 0;
@@ -2267,8 +2890,8 @@
          physical top/bottom safe insets onto the rotated left/right edges. */
       --sat: 0px;
       --sab: 0px;
-      --sal: max(env(safe-area-inset-top, 0px), var(--android-sat, 0px));
-      --sar: max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px));
+      --sal: max(env(safe-area-inset-top, 0px), var(--native-top));
+      --sar: max(env(safe-area-inset-bottom, 0px), var(--native-bottom));
       transform: translateX(100vw) rotate(90deg);
       transform-origin: top left;
     }
@@ -2304,7 +2927,7 @@
 
     .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .line-sheet__body {
       /* Chromium cannot pan a vertical scroller inside a CSS-rotated ancestor;
-         MobileLinePicker maps the drag to a composited track transform. */
+         MobilePlayerPicker maps the drag to a composited track transform. */
       overflow-y: hidden;
       touch-action: none;
     }
@@ -2359,7 +2982,7 @@
       height: 44px;
     }
 
-    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-idle], [data-choosing-episode]) .player__group:first-child .icon-btn {
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-idle]):not([data-choosing-episode]) .player__group:first-child .icon-btn {
       pointer-events: auto;
     }
 
@@ -2466,8 +3089,8 @@
   }
 
   .app[data-mobile][data-form-factor='tablet'] .watch-fav {
-    height: 38px;
-    min-height: 38px;
+    height: 44px;
+    min-height: 44px;
     padding-inline: 13px;
   }
 
@@ -2511,8 +3134,7 @@
     right: max(24px, var(--sar));
     bottom: auto;
     width: min(360px, calc(100vw - 48px));
-    max-height: calc(100vh - 48px - var(--sat) - var(--sab));
-    max-height: calc(100svh - 48px - var(--sat) - var(--sab));
+    max-height: calc(100% - max(24px, var(--sat)) - 16px - var(--panel-bottom));
   }
 
   .app[data-mobile][data-form-factor='tablet'] .danmu-sheet__scrim {
@@ -2601,10 +3223,6 @@
       font-size: var(--fs-12);
     }
 
-    .app[data-mobile][data-form-factor='tablet'] .watch-head__meta > * + *::before {
-      margin-inline: 5px;
-    }
-
     .app[data-mobile][data-form-factor='tablet'] .mobile-watch__body .detail__synopsis {
       font-size: var(--fs-13);
       line-height: 1.65;
@@ -2675,6 +3293,39 @@
     }
   }
 
+  @media (max-width: 720px), (max-height: 720px) {
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .filters__toolbar {
+      margin-block: 6px 8px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .settings__body .setrow {
+      min-height: 56px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .mobile-watch__body .section {
+      margin-block: 18px;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .mobile-watch__body .cast {
+      display: grid;
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+      gap: 16px 8px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .mobile-watch__body .cast__item {
+      grid-template-columns: minmax(0, 1fr);
+      width: 100%;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='tablet'] .mobile-watch__body .cast__avatar {
+      width: 56px;
+      height: 56px;
+      margin-bottom: 8px;
+    }
+  }
+
   /* ══════════════════════════════════════════════════════════════════
      Mobile & Tablet Player
      ══════════════════════════════════════════════════════════════════ */
@@ -2697,9 +3348,13 @@
     translate: 1px 0;
   }
 
+  .app[data-mobile][data-platform='android'][data-form-factor='phone'] .player .player__bigplay {
+    backdrop-filter: none;
+  }
+
   .app[data-mobile] .player__danmu {
     margin: auto;
-    transition: opacity 140ms var(--ease-out);
+    transition: opacity var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile] .player:not([data-mini]):not([data-idle]) .player__danmu {
@@ -2732,11 +3387,51 @@
     opacity: 0.28;
   }
 
-  .app[data-mobile] .player[data-gesturing] .player__source-notice {
+  .app[data-mobile] .player[data-gesturing] .player__source-notice,
+  .app[data-mobile] .player[data-mini]:not([data-idle]) .player__source-notice,
+  .app[data-mobile] .player[data-mini]:is([data-paused], [data-waiting]) .player__source-notice {
     visibility: hidden;
   }
 
-  .app[data-mobile] .player[data-gesturing] .player__source-notice-pill {
+  /* Reuse the header band while the controls are hidden, above the first comment. */
+  .app[data-mobile] .player[data-mini] .player__source-notice {
+    top: 5px;
+  }
+
+  .app[data-mobile] .player__source-notice-track {
+    animation-duration: 10s;
+  }
+
+  .app[data-mobile] .player__source-notice-pill {
+    gap: 4px;
+    padding: 2px 8px 2px 5px;
+    background: rgb(var(--ink-rgb) / 0.72);
+    font-size: var(--fs-13);
+    line-height: 1.25;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player__source-notice-pill {
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile] .player__source-notice-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .app[data-mobile] .player__source-notice-icon .icon {
+    --icon: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app[data-mobile] .player__source-notice-pill {
+      max-width: calc(100% - 16px);
+      border-radius: var(--r-sm);
+    }
+  }
+
+  .app[data-mobile] .player[data-gesturing] .player__source-notice-track,
+  .app[data-mobile] .player[data-mini]:not([data-idle]) .player__source-notice-track {
     animation-play-state: paused;
   }
 
@@ -2769,7 +3464,7 @@
     background: rgb(var(--ink-rgb) / 0.86);
     border-radius: var(--r-full);
     box-shadow: var(--sh-2);
-    animation: fade-in 120ms var(--ease-out);
+    animation: fade-in var(--dur-1) var(--ease-out);
   }
 
   .app[data-mobile] .player__gesture .icon {
@@ -2842,7 +3537,7 @@
     width: min(100%, 480px);
     padding-bottom: calc(var(--sp-4) + var(--sab));
     border-radius: var(--r-xl) var(--r-xl) 0 0;
-    transition: transform 220ms var(--ease-out), opacity 160ms;
+    transition: transform var(--dur-3) var(--ease-out), opacity var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile][data-form-factor='phone'] .cast-dialog .dialog__actions > :only-child {
@@ -2866,7 +3561,7 @@
     place-items: center;
     padding: calc(56px + var(--sat)) max(var(--sp-6), var(--sar)) max(var(--sp-4), var(--sab)) max(var(--sp-6), var(--sal));
     background: radial-gradient(ellipse at 50% 40%, rgb(var(--bamboo-rgb) / 0.09), transparent 75%), var(--c-bg);
-    animation: fade-in 180ms var(--ease-out);
+    animation: fade-in var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile] .player__remote-controls {
@@ -2970,6 +3665,11 @@
     padding: 0 max(var(--sp-3), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-3), var(--sal));
   }
 
+  .app[data-mobile] .player:not([data-mini]) .player__fullscreen {
+    flex: none;
+    order: 2;
+  }
+
   .app[data-mobile] .player[data-error] {
     background: radial-gradient(ellipse at 50% 40%, var(--ink-800), var(--ink-950));
   }
@@ -3005,7 +3705,7 @@
     max-height: 100%;
     padding: 6px var(--sp-4);
     overflow-y: auto;
-    animation: mobile-enter 180ms var(--ease-out);
+    animation: mobile-enter var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile] .player__error .empty__text .icon {
@@ -3094,15 +3794,16 @@
     padding-top: calc(var(--sat) + 6px);
     padding-right: var(--sar);
     padding-bottom: var(--sab);
-    background: rgb(var(--ink-rgb) / 0.88);
-    border: none;
+    background: var(--c-glass-strong);
+    border-left: 1px solid var(--c-line);
+    border-radius: var(--r-lg) 0 0 var(--r-lg);
   }
 
   .app[data-mobile] .player .player__panel-scrim {
-    background: rgb(0 0 0 / 0.16);
+    background: rgb(0 0 0 / 0.3);
   }
 
-  /* Mobile route picker: a right drawer inside the app host. Keeping the
+  /* Mobile player picker: a right drawer inside the app host. Keeping the
      height chain intact gives the list its own viewport and native scrolling,
      including when Android fullscreen rotates .app in place. */
   .app[data-mobile] .line-sheet__scrim {
@@ -3133,6 +3834,14 @@
     border-left: 1px solid var(--c-line-2);
     border-radius: var(--r-lg) 0 0 var(--r-lg);
     box-shadow: var(--sh-3);
+  }
+
+  .app[data-mobile] .line-sheet[data-compact] {
+    max-width: calc(208px + var(--sar));
+  }
+
+  .app[data-mobile] .line-sheet[data-compact] .line-sheet__item {
+    min-height: 44px;
   }
 
   .app[data-mobile] .line-sheet__head {
@@ -3227,7 +3936,8 @@
     text-align: left;
     background: transparent;
     border: 0;
-    border-radius: 12px;
+    border-radius: var(--r-md);
+    transition: background-color var(--dur-1), color var(--dur-1);
     touch-action: manipulation;
   }
 
@@ -3236,9 +3946,9 @@
   }
 
   .app[data-mobile] .line-sheet__item[aria-checked='true'] {
-    color: var(--c-text);
-    font-weight: var(--fw-medium);
-    background: var(--c-fill);
+    color: var(--c-accent);
+    font-weight: var(--fw-semibold);
+    background: var(--c-accent-soft);
   }
 
   .app[data-mobile] .line-sheet__item:active {
@@ -3320,8 +4030,8 @@
   }
 
   .app[data-mobile] .player[data-mini] .player__top .icon-btn {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     --icon: 22px;
   }
 
@@ -3483,7 +4193,7 @@
       gap: clamp(2px, 1.5vw, 10px);
     }
 
-    .app[data-mobile][data-form-factor='phone'] .player[data-mini]:not([data-idle], [data-error]) .player__center {
+    .app[data-mobile][data-form-factor='phone'] .player[data-mini]:not([data-idle]):not([data-error]) .player__center {
       bottom: 24px;
     }
   }
@@ -3491,6 +4201,17 @@
   .app[data-mobile] .player[data-mini] .player__bigplay {
     width: 52px;
     height: 52px;
+  }
+
+  @media (max-width: 350px) {
+    .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__group:last-child {
+      gap: 0;
+    }
+
+    .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bar .btn--ghost {
+      min-width: 40px;
+      padding-inline: 4px;
+    }
   }
 
   .app[data-mobile] .player[data-mini] .player__bigplay .icon {
@@ -3522,6 +4243,37 @@
     bottom: 74px;
     width: min(230px, calc(100% - 16px));
     padding: var(--sp-2) var(--sp-3);
+  }
+
+  /* Fit between the header and seek row even in a 320px wide player. */
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .upnext {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--sp-2);
+    align-items: center;
+    width: min(284px, calc(100% - 80px));
+    padding: 6px 8px 6px 14px;
+    border-radius: var(--r-md);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini][data-up-next] .player__center {
+    right: auto;
+    width: 72px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .upnext__title {
+    margin-top: 0;
+    font-size: var(--fs-14);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .upnext__actions {
+    grid-area: 1 / 2 / 3 / 3;
+    margin-top: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .upnext .btn {
+    min-height: 40px;
+    padding-inline: 10px;
   }
 
   .app[data-mobile][data-form-factor='tablet'] .player[data-mini] .player__top {
@@ -3599,7 +4351,8 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__bar .btn--ghost {
-    height: 34px;
+    min-width: 44px;
+    height: 42px;
     padding-inline: 9px;
     font-size: var(--fs-13);
   }
@@ -3656,7 +4409,7 @@
       height: 44px;
     }
 
-    .app[data-mobile][data-form-factor='phone'] .player:not([data-idle], [data-choosing-episode]) .player__group:first-child .icon-btn {
+    .app[data-mobile][data-form-factor='phone'] .player:not([data-idle]):not([data-choosing-episode]) .player__group:first-child .icon-btn {
       pointer-events: auto;
     }
 
@@ -3739,7 +4492,8 @@
   }
 
   .app[data-mobile] .danmu-pop :is(.chip, .btn--sm, .danmu-pop__clear) {
-    min-height: 36px;
+    min-width: 40px;
+    min-height: 40px;
   }
 
   .app[data-mobile] .danmu-pop__input {
@@ -3754,18 +4508,23 @@
 
 @layer motion {
   @keyframes mobile-hero-timer {
-    from { transform: scaleX(0.12); }
+    from { transform: scaleX(0.25); }
     to { transform: scaleX(1); }
   }
 
   .app[data-mobile] .m-hero__caption {
-    animation: mobile-enter 240ms var(--ease-out);
+    animation: mobile-enter var(--dur-3) var(--ease-out);
   }
 
-  /* A long shelf of loading cards should not repaint a moving gradient every frame. */
+  /* Group skeletons so each strip of text doesn't need its own animation layer. */
   .app[data-mobile] .skel {
     background: var(--ink-800);
-    animation: mobile-loading-pulse 1.4s ease-in-out infinite;
+    animation: none;
+  }
+
+  .app[data-mobile] :is(.m-hero.skel, .grid[aria-busy], .watch-head--loading),
+  .app[data-mobile] .shelf .card[aria-hidden] {
+    animation: mobile-loading-pulse 1.6s var(--ease-in-out) infinite;
   }
 
   @keyframes mobile-loading-pulse {
@@ -3791,13 +4550,13 @@
     will-change: transform;
   }
 
-  .app[data-mobile] :is(.mobile-watch__body, .danmu-pop) {
-    animation: mobile-enter 200ms var(--ease-out);
+  .app[data-mobile] :is(.watch-head:not(.watch-head--loading), .danmu-pop) {
+    animation: mobile-enter var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile] .player .player__panel--dialog {
     translate: none;
-    transition: transform 240ms var(--ease-out);
+    transition: transform var(--dur-3) var(--ease-out);
   }
 
   .app[data-mobile] .player .player__panel--dialog:is([data-starting-style], [data-ending-style]) {
@@ -3810,20 +4569,39 @@
     to { opacity: 1; transform: translateY(0); }
   }
 
-  /* Tab switches remount tall scroll pages; a full-page opacity animation promotes
-     the entire feed as one layer on Android WebView and stutters. Keep the enter
-     animation for compact surfaces only. */
-  .app[data-mobile] :is(.player, .fade-in) {
-    animation: fade-in 150ms var(--ease-out);
+  /* Only the leading content enters. A layer for a whole paginated grid can
+     exceed the viewport many times over, especially on Android WebView. */
+  .app[data-mobile] :is(.player, .fade-in, .line-sheet, .line-sheet__scrim, .danmu-sheet__scrim) {
+    animation: fade-in var(--dur-2) var(--ease-out);
   }
 
-  .app[data-mobile] .page {
+  .app[data-mobile] .page,
+  .app[data-mobile] .page > .fade-in {
     animation: none;
+  }
+
+  .app[data-mobile] :is(.page__head, .feature, .empty, .filters__row--sort,
+      .line-sheet__head, .search__group, .m-search-tabs) {
+    animation: mobile-enter var(--dur-3) var(--ease-out) backwards;
+  }
+
+  .app[data-mobile] .page > .fade-in > .grid > .card:nth-child(-n + 6),
+  .app[data-mobile] .page > .grid > .card[data-id]:nth-child(-n + 6),
+  .app[data-mobile] .group:first-of-type .card:nth-child(-n + 4) {
+    animation: fade-in var(--dur-2) var(--ease-out) backwards;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .page > .fade-in > .grid > .card:nth-child(n + 4):nth-child(-n + 6) {
+    animation-delay: 30ms;
+  }
+
+  .app[data-mobile] .settings__body .setgroup__label {
+    animation: fade-in var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile] :is(.player__top, .player__bottom, .player__shade) {
     will-change: opacity, transform;
-    transition: opacity 160ms var(--ease-out), transform 200ms var(--ease-out);
+    transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
   }
 
   .app[data-mobile] .player[data-idle] :is(.player__top, .player__bottom) {
@@ -3843,32 +4621,35 @@
     scale: none;
   }
 
-  .app[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
-      .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
+  :root[data-mobile] .tablet-categories a,
+  :root[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
+      .tablet-rail__item, .topbar__tab, .card__link, a.cast__item, .watch-summary__toggle,
       .text-btn, .select, .tabs__tab, .m-rank__tab, .rank__item, .suggest__item, .hotlist__item, .card__remove) {
     touch-action: manipulation;
-    transition: transform 180ms var(--ease-out), opacity var(--dur-1), color var(--dur-1), background-color var(--dur-1);
-  }
-
-  .app[data-mobile] .bottom-nav__item {
-    touch-action: manipulation;
+    transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-1), color var(--dur-1), background-color var(--dur-1);
   }
 
   .app[data-mobile] :is(.card__link, .rank__item, .suggest__item, .hotlist__item) {
     --press-scale: 0.98;
   }
 
-  .app[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
-      .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
+  :root[data-mobile] .tablet-categories a:active,
+  :root[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
+      .tablet-rail__item, .topbar__tab, .card__link, a.cast__item, .watch-summary__toggle,
       .text-btn, .select, .tabs__tab, .m-rank__tab, .rank__item, .suggest__item, .hotlist__item, .card__remove):active {
     scale: none;
     transform: scale(var(--press-scale, 0.96));
-    opacity: 0.8;
+    opacity: 0.78;
     transition-duration: 65ms;
   }
 
+  :root[data-mobile] :is(.btn, .icon-btn, .select, .text-btn, .switch, .chip):is(:disabled, [data-disabled]) {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
   .app[data-mobile] .bottom-nav__item:active {
-    opacity: 0.58;
+    opacity: 0.6;
     transition-duration: 0s;
   }
 
@@ -3884,9 +4665,15 @@
       animation-iteration-count: infinite !important;
     }
 
+    :root[data-mobile],
     .app[data-mobile],
     .app[data-mobile] :is(.card__link, .rank__item, .suggest__item, .hotlist__item) {
       --press-scale: 1;
+    }
+
+    .app[data-mobile] .m-hero {
+      will-change: auto;
+      transform: none !important;
     }
   }
 }

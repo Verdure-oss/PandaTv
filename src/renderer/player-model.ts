@@ -34,7 +34,8 @@ export function playbackProgress(previous: number, current: number, seeking: boo
 export function needsStartupSeek(current: number, target: number, format: Playback['format'],
   options: { initial: boolean; appleMobile: boolean; reattaching: boolean; paused: boolean }): boolean {
   if (target === 0 && format === 'mp4' && options.initial && !options.appleMobile && !options.reattaching) return false
-  return Math.abs(current - target) > (options.reattaching && options.paused ? 0.25 : 1)
+  // A paused line switch keeps its exact frame; playing switches tolerate a second near the start.
+  return Math.abs(current - target) > (options.paused ? 0.1 : 1)
 }
 
 /** The highest-bitrate level carrying the requested picture, or undefined where the source lacks it. */

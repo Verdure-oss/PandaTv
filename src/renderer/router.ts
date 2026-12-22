@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { SEARCH_QUERY_MAX } from '../contract/constants'
 
 type NavigationState = { pandaIndex: number }
@@ -36,14 +36,34 @@ export function registerBackHandler(handler: BackHandler) {
     if (position >= 0) backHandlers.splice(position, 1)
   }
 }
-export function handleBack(): 'handled' | 'back' | 'exit' {
+
+// Match the visible layer before the WebView can deliver another Back event.
+// A re-render of a parent must not move it above its nested dialog.
+export function useBackHandler(active: boolean, dismiss: () => void) {
+  const latest = useRef(dismiss)
+  useLayoutEffect(() => { latest.current = dismiss })
+  useLayoutEffect(() => {
+    if (!active) return
+    return registerBackHandler(() => {
+      latest.current()
+      return true
+    })
+  }, [active])
+}
+
+export function dismissBackLayer() {
   for (let position = backHandlers.length - 1; position >= 0; position--) {
     try {
-      if (backHandlers[position]()) return 'handled'
+      if (backHandlers[position]()) return true
     } catch {
       /* A broken overlay handler must not swallow the Back key. */
     }
   }
+  return false
+}
+
+export function handleBack(): 'handled' | 'back' | 'exit' {
+  if (dismissBackLayer()) return 'handled'
   if (parseRoute(location.hash).path !== '/') {
     back('/')
     return 'back'

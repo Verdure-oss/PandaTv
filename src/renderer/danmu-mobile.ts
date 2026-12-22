@@ -24,6 +24,7 @@ export interface MobileDanmuComment {
   start: number
   txt: string
   mode: 'scroll' | 'top' | 'bottom'
+  score: number
   duration: number
   attached_?: boolean
   style: Record<string, string | number>
@@ -66,6 +67,9 @@ export function buildMobileDanmuComments(
       start: at + MOBILE_DANMU_SCHEDULE_LEAD_MS,
       txt: text,
       mode,
+      // A full scrolling row ends the engine's dispatch tick. Place the single
+      // fixed comment first so a burst of scrolling text cannot starve it.
+      score: mode === 'scroll' ? 0 : 1,
       duration: mode === 'scroll' ? scrollDuration : MOBILE_DANMU_FIXED_DURATION_MS,
       style: {
         color: resolveDanmuColor(rawColor, paletteColor(index, text), colorMode),

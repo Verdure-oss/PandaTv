@@ -40,9 +40,18 @@ internal class DanmuBuffer {
 
     fun at(positionMs: Long) = windows[start(positionMs)]
     fun comments() = windows.values.flatMap { it.comments }
-    fun commentsBetween(startMs: Long, endMs: Long) = windows.values
-        .flatMap { it.comments }
-        .filter { it.atMs in startMs until endMs }
+    fun commentsBetween(startMs: Long, endMs: Long): List<DanmuComment> {
+        val result = ArrayList<DanmuComment>()
+        for (track in windows.values) {
+            val comments = track.comments
+            // parse() sorts each track. Start before all comments with the same timestamp.
+            var index = comments.binarySearch { if (it.atMs < startMs) -1 else 1 }.inv()
+            while (index < comments.size && comments[index].atMs < endMs) {
+                result.add(comments[index++])
+            }
+        }
+        return result
+    }
     fun candidateFor(startMs: Long) = candidateId.takeUnless { startMs in retryAt }
     fun willRetry(positionMs: Long) = (retryAt[start(positionMs)] ?: Long.MAX_VALUE) != Long.MAX_VALUE
 

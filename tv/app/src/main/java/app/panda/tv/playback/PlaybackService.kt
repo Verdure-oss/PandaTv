@@ -87,7 +87,7 @@ data class WorkHints(
 
 data class TitleKey(val base: String, val season: Int, val dubbed: Boolean)
 data class EpisodeRange(val name: String, val first: Int, val last: Int)
-data class RecordMatch(val range: EpisodeRange? = null, val weak: Boolean = false)
+data class RecordMatch(val range: EpisodeRange? = null, val weak: Boolean = false, val requiresEpisodes: Boolean = false)
 data class Issue(val date: String? = null, val rest: String)
 data class Numbering(
     val byNumber: Map<Int, Episode>,
@@ -112,6 +112,7 @@ data class Candidate(
     val run: Int? = null,
     val defaultRules: SourceRules? = null,
     val metadataMissing: Boolean = false,
+    val categoryFallback: Boolean = false,
 )
 
 data class RawVod(
@@ -263,6 +264,11 @@ object PlaybackMatchers {
             if (item.year != null && year != null && item.year != year) {
                 return if (abs(item.year - year) == 1 && type == item.type) RecordMatch(weak = true) else null
             }
+            if (type != item.type && hints.single != true && (item.type == MediaType.TV || item.type == MediaType.ANIME)) {
+                if ("剧场版" in typeName && "剧场版" !in item.title) return null
+                if (type == null && year != null) return RecordMatch(requiresEpisodes = true)
+                return RecordMatch(weak = true, requiresEpisodes = true)
+            }
             if (type != null && type != item.type) {
                 val sameYear = item.year != null && year != null && item.year == year
                 val allowed = when (item.type) {
@@ -305,6 +311,19 @@ object PlaybackMatchers {
     }
 
     private val explicitEpisode = Regex("""(?i)^(?:(?:第)?\d+(?:集|话|回)(?:已?完结|大结局|完)?|(?:EP|E)\d+)$""")
+
+    fun matchedLines(match: RecordMatch, lines: List<Line>, totalEpisodes: Int?): List<Line> {
+        match.range?.let { range -> return lines.mapNotNull { runOf(it, range) } }
+        if (!match.requiresEpisodes) return lines
+        return lines.mapNotNull { line ->
+            if (!match.weak && line.episodes.size > 1) return@mapNotNull line
+            val episodes = line.episodes.filter { episode ->
+                hasEpisodeNumber(episode, line.episodes.size) && (totalEpisodes == null || episode.number!! <= totalEpisodes) &&
+                    "剧场版" !in episode.title
+            }
+            if (episodes.isEmpty() || episodes.map { it.number }.toSet().size != episodes.size) null else line.copy(episodes = episodes)
+        }
+    }
 
     private fun hasEpisodeNumber(episode: Episode, entries: Int): Boolean {
         val n = episode.number ?: return false
@@ -375,6 +394,7 @@ object PlaybackMatchers {
         val vodName = raw.vodName?.takeIf { it.isNotEmpty() } ?: return null
         val typeName = raw.typeName ?: ""
         if (NOT_FEATURE_RE.containsMatchIn(vodName) || NOT_FEATURE_RE.containsMatchIn(typeName) || Adult.shelf(typeName)) return null
+        if (("剧场版" in vodName || "剧场版" in typeName) && "剧场版" !in item.title) return null
 
         val cleanedName = stripTvBoxCloudTitleNoise(vodName)
         val inferredYear = Regex("^\\d+").find(raw.vodYear?.trim() ?: "")?.value?.toIntOrNull()
@@ -390,7 +410,9 @@ object PlaybackMatchers {
         val year = inferredYear
         val type = classifySourceType(typeName)
         if (item.year != null && year != null && abs(item.year - year) > 1) return null
-        if (type != null && type != item.type) return null
+        // Exact names, including cleaned cloud listings, were checked above. A
+        // loose alias cannot override a conflicting year or category.
+        if (type != item.type && (type != null || year != null)) return null
         val wantedCountries = countries(item.region)
         val sourceCountries = countries(raw.vodArea)
         if (wantedCountries.isNotEmpty() && sourceCountries.isNotEmpty() && wantedCountries.none { it in sourceCountries }) return null
@@ -695,8 +717,8 @@ object PlaybackMatchers {
     }
 
     fun rankAligned(aligned: List<Candidate>): List<Candidate> {
-        val pool = if (aligned.any { !it.weak }) aligned.filter { !it.weak } else aligned
-        return pool.sortedWith(compareBy<Candidate> { it.dubbed }.thenByDescending { it.source.priority })
+        val pool = if (aligned.any { !it.weak }) aligned.filter { !it.weak || it.categoryFallback } else aligned
+        return pool.sortedWith(compareBy<Candidate> { it.weak }.thenBy { it.dubbed }.thenByDescending { it.source.priority })
     }
 
     fun rank(found: List<Candidate>): List<Candidate> = rankAligned(alignRun(found))
@@ -733,7 +755,7 @@ class PlaybackService(
         val pending: Boolean = false,
         val version: Long = -1L,
     )
-    private data class CachedCandidates(val value: CandidateSearch, val expires: Long)
+    private data class CachedCandidates(val value: CandidateSearch, val expires: Long, val reused: Boolean)
     private data class CachedPlayback(val value: CompletableDeferred<Playback>, val expires: Long)
     private data class SelectionIntent(val intent: Long, val key: String)
     private data class FailureState(val count: Int, val until: Long, val since: Long)
@@ -751,8 +773,8 @@ class PlaybackService(
         val lineKey: String by lazy {
             playbackLineKey(source.key, line.name)
         }
-        fun matches(choice: String) = choice == source.key || choice == lineKey
     }
+    private val Attempt.drpy: Boolean get() = source.api == BUNDLED_DRPY_JS_API || routeIdOf(source.key) == BUILTIN_DRPY_ID
     private class AlignmentMismatch : IllegalStateException(Copy.Extra.LINE_SWITCH_FAILED)
     private class Reached(
         val playback: Playback,
@@ -764,10 +786,23 @@ class PlaybackService(
 
     private val lock = Any()
     private val cache = LinkedHashMap<String, CachedCandidates>(32, 0.75f, true)
-    private class CatalogueLookup {
+    private class CatalogueLookup(private val previous: CandidateSearch?) {
         val preview = CompletableDeferred<CandidateSearch>()
         val first = CompletableDeferred<CandidateSearch>()
         val complete = CompletableDeferred<CandidateSearch>()
+
+        @Volatile var reused = false
+            private set
+
+        // A directory timeout does not invalidate the media behind a recently listed row.
+        // Only queried sites qualify. Normal resolution still checks the actual stream.
+        fun onTimeout(key: String, error: Throwable, source: PlaySource? = null): List<Candidate>? {
+            if (error !is TimeoutCancellationException && error !is java.net.SocketTimeoutException) return null
+            val rows = previous?.items?.filter { it.source.key == key && (source == null || it.source == source) }
+            if (rows.isNullOrEmpty()) return null
+            reused = true
+            return rows
+        }
     }
 
     private val inflight = HashMap<String, CatalogueLookup>()
@@ -775,6 +810,7 @@ class PlaybackService(
     private val failures = HashMap<String, FailureState>()
     private val selected = LinkedHashMap<String, String>(64, 0.75f, true)
     private val selectedLines = LinkedHashMap<String, String>(64, 0.75f, true)
+    private val confirmedLines = LinkedHashMap<String, String>(64, 0.75f, true)
     private val preferred = LinkedHashMap<String, String>(64, 0.75f, true)
     private val preferenceRevisions = LinkedHashMap<String, Long>(64, 0.75f, true)
     private val manualIntents = HashMap<String, Long>()
@@ -802,6 +838,7 @@ class PlaybackService(
             failures.clear()
             selected.clear()
             selectedLines.clear()
+            confirmedLines.clear()
             preferred.clear()
             preferenceRevisions.clear()
             manualIntents.clear()
@@ -831,7 +868,7 @@ class PlaybackService(
 
     private fun forgetPreparedLocked(work: String) {
         val iterator = resolved.keys.iterator()
-        while (iterator.hasNext()) if (iterator.next().startsWith("$work|")) iterator.remove()
+        while (iterator.hasNext()) if (iterator.next().startsWith("v$routeVersion|$work|")) iterator.remove()
     }
 
     private fun trimRevisionsLocked() {
@@ -850,14 +887,15 @@ class PlaybackService(
         return value
     }
 
-    private fun preferLocked(work: String, source: String) {
-        if (!preferred.containsKey(work) && preferred.size >= 256) {
+    private fun preferLocked(work: String, source: String?) {
+        confirmedLines.remove(work)
+        if (source != null && !preferred.containsKey(work) && preferred.size >= 256) {
             val old = preferred.keys.first()
             preferred.remove(old)
             preferenceRevisions[old] = ++revisionClock
             forgetPreparedLocked(old)
         }
-        preferred[work] = source
+        if (source == null) preferred.remove(work) else preferred[work] = source
         preferenceRevisions[work] = ++revisionClock
         trimRevisionsLocked()
         forgetPreparedLocked(work)
@@ -929,8 +967,9 @@ class PlaybackService(
         switchingFrom: Playback? = null,
         userRetry: Boolean = false,
         failedCandidates: Set<String> = emptySet(),
+        automatic: Boolean = false,
     ): Playback = withCurrentRoutes { version ->
-        resolveAtVersion(version, item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
+        resolveAtVersion(version, item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates, automatic)
     }
 
     private suspend fun resolveAtVersion(
@@ -945,12 +984,13 @@ class PlaybackService(
         switchingFrom: Playback?,
         userRetry: Boolean,
         failedCandidates: Set<String>,
+        automatic: Boolean,
     ): Playback {
         require(episode in 1..10000) { "集数无效" }
-        suspend fun nextVersion(): Playback = resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
+        suspend fun nextVersion(): Playback = resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates, automatic)
         val setup = synchronized(lock) {
             if (version != routeVersion) null else
-                revisionLocked(item.id) to if (from != null) (++revisionClock).also { manualIntents[item.id] = it } else null
+                revisionLocked(item.id) to if (from != null || automatic) (++revisionClock).also { manualIntents[item.id] = it } else null
         }
         if (setup == null) return nextVersion()
         val (revision, intent) = setup
@@ -965,7 +1005,7 @@ class PlaybackService(
                 null
             } else {
                 val cached = resolved[key]
-                if (switchingFrom == null && !retry && !userRetry && from == null && cached != null && cached.expires > System.currentTimeMillis() && selectionIntents[selectionKey]?.key == key) {
+                if (switchingFrom == null && !retry && !userRetry && intent == null && cached != null && cached.expires > System.currentTimeMillis() && selectionIntents[selectionKey]?.key == key) {
                     cached.value
                 } else {
                     selectionIntent = ++revisionClock
@@ -987,21 +1027,21 @@ class PlaybackService(
                 val cached = known.await()
                 if (cached.sourceKey?.let { health?.rankFor(it, item.id)?.cooled } != true) return cached
                 synchronized(lock) { if (resolved[key]?.value === known) resolved.remove(key) }
-                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
+                return nextVersion()
             } catch (cancelled: CancellationException) {
                 // The preload's owner may have gone away while this screen is
                 // still awaiting its result. Only the current caller's own
                 // cancellation is terminal; otherwise create/join a fresh task.
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) { if (resolved[key]?.value === known) resolved.remove(key) }
-                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
+                return nextVersion()
             }
         }
         return try {
             val result = choose(version, item, episode, quality, retry, hints, from, revision, selectionIntent, intent,
                 retryFailureKind, switchingFrom, userRetry, failedCandidates)
             deferred.complete(result)
-            if (from != null) synchronized(lock) {
+            if (intent != null) synchronized(lock) {
                 if (version == routeVersion && selectionIntents[selectionKey]?.intent == selectionIntent && manualIntents[item.id] == intent && preferred[item.id] == from) {
                     val current = "${workKey(item, hints, version)}|${item.episodeKey(episode) ?: episode}|${quality?.label ?: ""}|${revisionLocked(item.id)}"
                     if (resolved.size >= 64 && !resolved.containsKey(current)) resolved.keys.firstOrNull()?.let { resolved.remove(it) }
@@ -1019,6 +1059,18 @@ class PlaybackService(
         }
     }
 
+    fun confirmPlayback(work: String, episode: Int, line: String, episodeKey: String? = null) = synchronized(lock) {
+        val key = "$work:${episodeKey ?: episode}"
+        if (preferred.containsKey(work) || selectedLines[key] != line || confirmedLines[work] == line) return@synchronized
+        if (confirmedLines.size >= 256) confirmedLines.remove(confirmedLines.keys.first())
+        confirmedLines[work] = line
+        preferenceRevisions[work] = ++revisionClock
+        trimRevisionsLocked()
+        forgetPreparedLocked(work)
+    }
+
+    fun hasManualSelection(work: String): Boolean = synchronized(lock) { preferred.containsKey(work) }
+
     suspend fun sources(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), complete: Boolean = false): PlaySources = withCurrentRoutes {
         val attempts = attempts(item, episode, hints, complete)
         val flags = attempts.groupBy { it.source.key }.mapValues { (_, values) -> values.map { it.line.name }.toSet() }
@@ -1030,8 +1082,10 @@ class PlaybackService(
         }
         val list = seen.values.toList()
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
-        val current = synchronized(lock) { selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey] }
-        PlaySources(list, current?.takeIf { cur -> list.any { it.key == cur } })
+        synchronized(lock) {
+            val current = selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey]
+            PlaySources(list, current?.takeIf(seen::containsKey), preferred.containsKey(item.id))
+        }
     }
 
     private suspend fun attempts(item: MediaItem, episode: Int, hints: WorkHints, complete: Boolean = false, from: String? = null): List<Attempt> {
@@ -1114,15 +1168,27 @@ class PlaybackService(
             if (retryFailureKind != null && version == routeVersion) health?.recordFailure(previous, retryFailureKind, item.id, episode)
         }
         val now = System.currentTimeMillis()
-        val rawAttempts = attempts(item, episode, hints, from = from)
+        // A viewer's choice applies to the work, including retries and next-episode preloads.
+        val asked = if (intent != null) from else synchronized(lock) { preferred[item.id] }
+        val keep = when {
+            asked != null || intent != null || userRetry -> null
+            retryFailureKind != null && switchingFrom != null -> switchingFrom.lineKey
+            else -> synchronized(lock) { confirmedLines[item.id] }
+        }
+        var rawAttempts = attempts(item, episode, hints, from = asked)
+        if (keep != null && rawAttempts.none { it.lineKey == keep }) {
+            rawAttempts = attempts(item, episode, hints, complete = true)
+        }
         val excluded = if (retry && from == null && !userRetry) failedCandidates else emptySet()
-        val recovering = excluded.isNotEmpty()
+        val recovering = excluded.isNotEmpty() || (retryFailureKind != null && switchingFrom != null)
         val winner = synchronized(lock) { winners[item.id] }
         val ranks = rawAttempts.associateWith {
             health?.rankFor(it.source.key, item.id, now) ?: HealthVerdict(false, 0.5)
         }
         val selectable = rawAttempts.filter { !recovering || it.candidateId !in excluded }
-        val sorted = selectable.filter { from != null && it.matches(from) || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
+        fun priority(attempt: Attempt) = asked != null || routeIdOf(attempt.source.key) == BUILTIN_DRPY_ID
+        val (sameLine, others) = selectable.partition { keep != null && it.lineKey == keep }
+        val sorted = others.filter { priority(it) || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
             fun score(attempt: Attempt) = SourceOrderScore(
                 behind = synchronized(lock) { (behind[behindKey(item.id, attempt.source.key)] ?: 0L) > now } ||
                     ranks[attempt]?.cooled == true,
@@ -1132,16 +1198,15 @@ class PlaybackService(
             val order = DeliverySpeed.compareSourceOrder(score(a), score(b), retry)
             if (order != 0) order else HealthRules.compareRank(ranks.getValue(a), ranks.getValue(b))
         })
-        val alternatives = if (retry && previous != null && from == null) sorted.filter { it.source.key != previous } else emptyList()
+        val alternatives = if (retry && previous != null && asked == null && routeIdOf(previous) != BUILTIN_DRPY_ID) {
+            sorted.filter { it.source.key != previous }
+        } else emptyList()
         val ordered = alternatives.ifEmpty { sorted }
         val lastChance = if (alternatives.isNotEmpty()) sorted.filter { it.source.key == previous } else emptyList()
 
-        val asked = from ?: if (retry) null else synchronized(lock) { preferred[item.id] }
-        val own = if (asked != null) sorted.filter { it.matches(asked) } else emptyList()
-        val rest = if (from != null) emptyList() else ordered.filter { a -> own.none { it === a } }
         val routeOrder = customRoutes?.enabledRouteOrder()
         fun inRouteOrder(list: List<Attempt>): List<List<Attempt>> {
-            if (routeOrder == null) return listOf(list)
+            if (asked != null || routeOrder == null) return listOf(list)
             val groups = list.groupBy { routeIdOf(it.source.key) }
             return routeOrder.mapNotNull(groups::get)
         }
@@ -1156,7 +1221,7 @@ class PlaybackService(
             class LiveEntry(val attempt: Attempt, val started: Long, val cancellation: MediaRequestCancellation = MediaRequestCancellation(), @Volatile var reached: Reached? = null)
             val live = ArrayList<LiveEntry>()
             val held = ArrayList<Triple<Attempt, Playback, DeliveryScore>>()
-            var nextIdx = 0
+            val pending = list.toMutableList()
             var over = false
             var settling = false
             var waiting = false
@@ -1187,9 +1252,9 @@ class PlaybackService(
                 }
                 synchronized(lock) {
                     val current = version == routeVersion && selectionIntents[selectionKey]?.intent == selectionIntent &&
-                        (if (from != null) manualIntents[item.id] == intent else preferenceRevisions[item.id] == revision)
+                        (if (intent != null) manualIntents[item.id] == intent else preferenceRevisions[item.id] == revision)
                     if (current) {
-                        if (from != null) preferLocked(item.id, from)
+                        if (intent != null) preferLocked(item.id, from)
                         if (selected.size > 512) selected.keys.firstOrNull()?.let { selected.remove(it) }
                         selected[selectionKey] = attempt.source.key
                         if (selectedLines.size > 512) selectedLines.keys.firstOrNull()?.let { selectedLines.remove(it) }
@@ -1204,6 +1269,8 @@ class PlaybackService(
                 }
                 winner.complete(playback.copy(
                     candidateId = attempt.candidateId,
+                    lineKey = attempt.lineKey,
+                    drpy = attempt.drpy,
                     chapterSeriesKey = attempt.chapterSeriesKey,
                     builtIn = attempt.defaultRules != null,
                 ))
@@ -1283,7 +1350,7 @@ class PlaybackService(
 
             fun onDelivered(entry: LiveEntry, reached: Reached) {
                 if (synchronized(cLock) { over }) return
-                if (reached.playback.format == "mp4" && routeIdOf(entry.attempt.source.key) == BUILTIN_DRPY_ID) {
+                if (reached.playback.format == "mp4" && entry.attempt.drpy) {
                     win(entry.attempt, reached.playback)
                     return
                 }
@@ -1347,11 +1414,16 @@ class PlaybackService(
                 synchronized(cLock) {
                     if (over) return@synchronized
                     val nowMs = System.currentTimeMillis()
-                    while (nextIdx < list.size &&
+                    while (pending.isNotEmpty() &&
                         live.count { nowMs - it.started < turnMs } < 3 &&
                         live.size < LIVE_MAX
                     ) {
-                        val attempt = list[nextIdx++]
+                        // DRPY mirrors share one JS runtime. Start a mirror's timeout only when it can run.
+                        val index = pending.indexOfFirst { candidate ->
+                            !candidate.drpy || live.none { it.attempt.source.key == candidate.source.key }
+                        }
+                        if (index < 0) break
+                        val attempt = pending.removeAt(index)
                         val entry = LiveEntry(attempt, System.currentTimeMillis())
                         startedAt[attempt] = entry.started
                         live.add(entry)
@@ -1402,7 +1474,7 @@ class PlaybackService(
                     track(probeJob)
                 }
                 if (startPatient) runPatient()
-                if (synchronized(cLock) { !over && live.isEmpty() && held.isEmpty() && nextIdx >= list.size }) {
+                if (synchronized(cLock) { !over && live.isEmpty() && held.isEmpty() && pending.isEmpty() }) {
                     winner.completeExceptionally(IllegalStateException(Copy.Extra.UNAVAILABLE))
                 }
             }
@@ -1415,48 +1487,40 @@ class PlaybackService(
             }
         }
 
-        fun eligible(attempt: Attempt) = from != null && attempt.matches(from) || health?.rankFor(attempt.source.key, item.id)?.cooled != true
-        for (group in listOf(own).filter { it.isNotEmpty() } + inRouteOrder(rest) + inRouteOrder(lastChance)) {
-            val list = group.filter(::eligible)
-            if (list.isNotEmpty()) {
-                try {
-                    return contest(list)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                }
-            }
+        suspend fun tryGroup(group: List<Attempt>): Playback? {
+            if (group.isEmpty()) return null
+            return try { contest(group) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
         }
-        val allAttempts = attempts(item, episode, hints, complete = true, from = from)
+        fun eligible(attempt: Attempt) = priority(attempt) || health?.rankFor(attempt.source.key, item.id)?.cooled != true
+        fun transient(attempt: Attempt) = TRANSIENT_RE.containsMatchIn(failed[attempt]?.message.orEmpty())
+        tryGroup(sameLine)?.let { return it }
+        tryGroup(sameLine.filter(::transient))?.let { return it }
+        for (group in inRouteOrder(ordered) + inRouteOrder(lastChance)) {
+            tryGroup(group.filter(::eligible))?.let { return it }
+        }
+        val allAttempts = attempts(item, episode, hints, complete = true, from = asked)
         val tried = failed.keys.mapTo(HashSet()) { it.candidateId }
         val (healthy, cooled) = allAttempts.filter {
             it.candidateId !in excluded && it.candidateId !in tried
         }.partition(::eligible)
-        val groups = if (userRetry || recovering) listOf(healthy, cooled) else listOf(healthy)
+        val groups = listOf(healthy, if (userRetry || recovering) cooled else cooled.filter { it.drpy })
         for (group in groups.flatMap(::inRouteOrder)) {
-            if (group.isEmpty()) continue
-            try { return contest(group) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { }
+            tryGroup(group)?.let { return it }
         }
         // Callers without a rejected address can still reconnect the only catalogue source once.
         if (!recovering && retryFailureKind != null && previous != null && allAttempts.all { it.source.key == previous }) {
             val remaining = allAttempts.filter { it !in failed }
             if (remaining.isNotEmpty()) return contest(remaining)
         }
-        val again = (own + rest).filter { attempt ->
-            val msg = failed[attempt]?.message ?: ""
-            eligible(attempt) && TRANSIENT_RE.containsMatchIn(msg)
+        val again = allAttempts.filter { attempt ->
+            attempt !in sameLine && (attempt.drpy || eligible(attempt)) && transient(attempt)
         }.take(3)
-        if (again.isNotEmpty()) {
-            try {
-                return contest(again)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-            }
+        for (group in inRouteOrder(again)) {
+            tryGroup(group)?.let { return it }
         }
-        throw IllegalStateException(if (recovering) Copy.Extra.LINES_EXHAUSTED else Copy.Extra.UNAVAILABLE)
+        throw IllegalStateException(if (recovering || allAttempts.all { it.drpy }) Copy.Extra.LINES_EXHAUSTED else Copy.Extra.UNAVAILABLE)
     }
 
     private fun setBack(itemId: String, sourceKey: String, version: Long? = null) {
@@ -1499,7 +1563,7 @@ class PlaybackService(
                 check(public || localProxy) { "自定义线路未返回有效播放地址" }
                 val format = result.format.takeIf { it in setOf("hls", "mp4") }
                     ?: PlaybackMatchers.tvBoxStreamFormat(resolvedUrl, episode.tvBoxPlayFlag)
-                if (public && (routeIdOf(source.key) == BUILTIN_DRPY_ID || site.api == BUNDLED_DRPY_JS_API)) {
+                if (public && attempt.drpy) {
                     return@resolveSpider probeMedia(episode.copy(url = resolvedUrl, format = format),
                         source.copy(mediaHeaders = result.headers), rules, quality, cancellation)
                 }
@@ -1543,9 +1607,10 @@ class PlaybackService(
             }
             cancellation.trackResponse(resp)
             val head = try {
-                if (resp.statusCode !in listOf(200, 206) ||
-                    Regex("text/html|application/(?:json|xml)|\\+(?:json|xml)(?:[;\\s]|$)", RegexOption.IGNORE_CASE).containsMatchIn(resp.contentType)
-                ) throw IllegalStateException("媒体不可用")
+                if (resp.statusCode !in listOf(200, 206)) throw IllegalStateException("媒体不可用（${resp.statusCode}）")
+                if (Regex("text/html|application/(?:json|xml)|\\+(?:json|xml)(?:[;\\s]|$)", RegexOption.IGNORE_CASE).containsMatchIn(resp.contentType)) {
+                    throw IllegalStateException("媒体不可用")
+                }
                 withContext(Dispatchers.IO) {
                     val prefix = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(4096)
@@ -1815,12 +1880,15 @@ class PlaybackService(
         val key = workKey(item, hints, version)
         var start = false
         val lookup = synchronized(lock) {
-            cache[key]?.takeIf { it.expires > catalogueClock() }?.let { return@withCurrentRoutes it.value }
-            inflight[key] ?: CatalogueLookup().also { inflight[key] = it; start = true }
+            val now = catalogueClock()
+            val cached = cache[key]
+            if (cached != null && cached.expires > now) return@withCurrentRoutes cached.value
+            val recent = cached?.takeIf { !it.reused && now - it.expires < CATALOGUE_MS }?.value
+            inflight[key] ?: CatalogueLookup(recent).also { inflight[key] = it; start = true }
         }
         if (start) searchScope.launch {
             try {
-                val result = searchCandidates(item, hints, preview = { items ->
+                val result = searchCandidates(item, hints, lookup, preview = { items ->
                     lookup.preview.complete(CandidateSearch(items, pending = true, version = version))
                 }) { early ->
                     val head = CandidateSearch(early, pending = true, version = version)
@@ -1832,10 +1900,10 @@ class PlaybackService(
                         if (cache.size >= 128 && key !in cache) cache.remove(cache.keys.first())
                         val lifetime = when {
                             result.defaultRulesError != null -> 5_000L
-                            result.items.isEmpty() -> 20_000L
-                            else -> 5 * 60_000L
+                            result.items.isEmpty() || lookup.reused -> 20_000L
+                            else -> CATALOGUE_MS
                         }
-                        cache[key] = CachedCandidates(result, catalogueClock() + lifetime)
+                        cache[key] = CachedCandidates(result, catalogueClock() + lifetime, lookup.reused)
                     }
                     if (inflight[key] === lookup) inflight.remove(key)
                 }
@@ -1950,6 +2018,7 @@ class PlaybackService(
     private suspend fun searchCandidates(
         item: MediaItem,
         hints: WorkHints,
+        lookup: CatalogueLookup,
         preview: (List<Candidate>) -> Unit,
         early: (List<Candidate>) -> Unit,
     ): CandidateSearch {
@@ -1959,9 +2028,9 @@ class PlaybackService(
         val useDefault = if (order != null) null in order else resolver?.usesBuiltInRoutes() != false
         val useCustom = if (order != null) order.any { it != null } else resolver?.hasActiveRoute() == true
         if (resolver == null || !useCustom) return CandidateSearch(
-            if (useDefault) searchBuiltInCandidates(item, hints, early = early) else emptyList(),
+            if (useDefault) searchBuiltInCandidates(item, hints, lookup, early = early) else emptyList(),
         )
-        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, order, early = early))
+        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, order, lookup, early = early))
         return coroutineScope {
             val snapshots = Array(2) { emptyList<Candidate>() }
             var builtInDone = false
@@ -1998,7 +2067,7 @@ class PlaybackService(
                 }
             }
             val builtIn = async {
-                runCatching { searchBuiltInCandidates(item, hints, rankOutput = false) { publish(0, it) } }.also { res ->
+                runCatching { searchBuiltInCandidates(item, hints, lookup, rankOutput = false) { publish(0, it) } }.also { res ->
                     synchronized(resultLock) {
                         builtInDone = true
                         snapshots[0] = res.getOrDefault(emptyList())
@@ -2008,7 +2077,7 @@ class PlaybackService(
             }
             val custom = async {
                 runCatching {
-                    searchCustomRouteCandidates(resolver, item, hints, order, rankOutput = false, onEmptyRoute = { routeId ->
+                    searchCustomRouteCandidates(resolver, item, hints, order, lookup, rankOutput = false, onEmptyRoute = { routeId ->
                         synchronized(resultLock) {
                             emptyRoutes.add(routeId)
                             publishLocked()
@@ -2088,6 +2157,7 @@ class PlaybackService(
         item: MediaItem,
         hints: WorkHints,
         order: List<String?>?,
+        lookup: CatalogueLookup,
         rankOutput: Boolean = true,
         onEmptyRoute: (String) -> Unit = {},
         early: (List<Candidate>) -> Unit,
@@ -2233,7 +2303,7 @@ class PlaybackService(
                         } else {
                             PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives, cloudOnly)
                         }
-                        val lines = parsedLines.mapNotNull { l -> if (range != null) PlaybackMatchers.runOf(l, range) else l }
+                        val lines = PlaybackMatchers.matchedLines(match, parsedLines, hints.totalEpisodes)
                         if (lines.isNotEmpty()) {
                             val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it, loggedInDrives, cloudOnly) }
                             val syntheticSource = PlaySource(
@@ -2254,6 +2324,7 @@ class PlaybackService(
                                     lines = lines,
                                     dubbed = PlaybackMatchers.titleKey(fullVod.name).dubbed,
                                     weak = match.weak || parsedYear == null,
+                                    categoryFallback = match.requiresEpisodes,
                                     metadataMissing = parsedYear == null || PlaybackMatchers.classifySourceType(fullVod.typeName) == null,
                                     run = range?.let { it.last - it.first + 1 },
                                 )
@@ -2283,7 +2354,7 @@ class PlaybackService(
                     }
                 }
                 onFailureLog(sourceKey, "tvbox-search: ${t.message}", catalogueClock() - asked)
-                throw t
+                lookup.onTimeout(sourceKey, t) ?: throw t
             } finally {
                 if (!permitTransferred.get()) releasePermitOnce()
             }
@@ -2311,7 +2382,14 @@ class PlaybackService(
 
         val jobs = sites.mapIndexed { index, site ->
             async(Dispatchers.IO) {
-                val res = runCatching { querySite(site, sites.size - index) }
+                val priority = sites.size - index
+                val res = runCatching { querySite(site, priority) }.recoverCatching { error ->
+                    currentCoroutineContext().ensureActive()
+                    val temporary = error is TimeoutCancellationException || error is java.net.SocketTimeoutException ||
+                        TRANSIENT_RE.containsMatchIn(error.message.orEmpty())
+                    if (site.api != BUNDLED_DRPY_JS_API || !temporary) throw error
+                    querySite(site, priority)
+                }
                 currentCoroutineContext().ensureActive()
                 var completeWith: List<Candidate>? = null
                 val siteRouteId = routeIdOf("tvbox:${site.key}")
@@ -2383,6 +2461,11 @@ class PlaybackService(
         if (head != null) early(head)
         val results = jobs.map { it.await() }
         val found = results.flatMap { it.getOrElse { emptyList() } }
+        if (found.isEmpty() && sites.all { it.api == BUNDLED_DRPY_JS_API }) {
+            val messages = results.map { it.exceptionOrNull()?.message.orEmpty() }
+            if (messages.all { "站点请求失败（HTTP 403）" in it }) throw IllegalStateException(Copy.Extra.DRPY_ACCESS_DENIED)
+            if (messages.all { "drpy 二级没有返回影片信息" in it }) throw IllegalStateException(Copy.Extra.DRPY_MISSING_DETAIL)
+        }
         if (found.isEmpty() && synchronized(lock) { successes == 0 }) {
             val needsApproval = synchronized(lock) { approvalErrors > 0 && approvalErrors == failedCount }
             throw IllegalStateException(if (needsApproval) Copy.Extra.PLUGIN_APPROVAL_REQUIRED else Copy.Extra.UNAVAILABLE)
@@ -2393,6 +2476,7 @@ class PlaybackService(
     private suspend fun searchBuiltInCandidates(
         item: MediaItem,
         hints: WorkHints,
+        lookup: CatalogueLookup,
         rankOutput: Boolean = true,
         early: (List<Candidate>) -> Unit,
     ): List<Candidate> = coroutineScope {
@@ -2430,8 +2514,8 @@ class PlaybackService(
                                 } ?: continue
                                 val match = PlaybackMatchers.matchRecord(item, exact, hints) ?: continue
                                 val range = match.range
-                                val lines = PlaybackMatchers.parseLines(exact.vodPlayFrom ?: "", exact.vodPlayUrl ?: "")
-                                    .mapNotNull { l -> if (range != null) PlaybackMatchers.runOf(l, range) else l }
+                                val parsed = PlaybackMatchers.parseLines(exact.vodPlayFrom ?: "", exact.vodPlayUrl ?: "")
+                                val lines = PlaybackMatchers.matchedLines(match, parsed, hints.totalEpisodes)
                                 if (lines.isNotEmpty()) {
                                     found.add(
                                         Candidate(
@@ -2440,6 +2524,7 @@ class PlaybackService(
                                             lines = lines,
                                             dubbed = PlaybackMatchers.titleKey(exact.vodName ?: "").dubbed,
                                             weak = match.weak,
+                                            categoryFallback = match.requiresEpisodes,
                                             run = range?.let { it.last - it.first + 1 },
                                             defaultRules = rules,
                                         )
@@ -2467,7 +2552,7 @@ class PlaybackService(
                     )
                 }
                 onFailureLog(source.key, "search: ${t.message}", catalogueClock() - asked)
-                throw t
+                return lookup.onTimeout(source.key, t, source) ?: throw t
             }
         }
 
@@ -2565,8 +2650,9 @@ class PlaybackService(
         private const val SET_BACK_MS = 10 * 60_000L
         private const val PICTURE_BYTES = 64 * 1024L
         private const val RESOLVED_MS = 3 * 60_000L
+        private const val CATALOGUE_MS = 5 * 60_000L
         private const val SOURCE_GONE_AFTER = 2 * 60_000L
         private val LEADING_YEAR_RE = Regex("^\\d{4}")
-        private val TRANSIENT_RE = Regex("网络请求失败|请求已取消|片源响应超时|（5\\d\\d）|媒体分片不完整|媒体分片为空")
+        private val TRANSIENT_RE = Regex("网络请求失败|请求已取消|片源响应超时|（(?:HTTP )?(?:408|429|5\\d\\d)）|媒体分片不完整|媒体分片为空|timed out|timeout|connection reset", RegexOption.IGNORE_CASE)
     }
 }

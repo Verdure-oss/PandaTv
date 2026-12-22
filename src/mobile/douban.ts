@@ -10,6 +10,7 @@ import { searchPages, searchResponse, uniqueTitles, type SearchRows } from '../m
 import { hotQueries, loadHotSearches } from '../main/data/hot-search'
 import {
   landscapePhoto,
+  list,
   normalize,
   personId,
   portraitUrl,
@@ -56,6 +57,11 @@ interface Flight {
   controller: AbortController
   readers: number
   done: boolean
+}
+
+interface MobileSubject {
+  record: Normalized
+  portraits: Credit[]
 }
 
 export class MobileDoubanService {
@@ -439,11 +445,11 @@ export class MobileDoubanService {
     return { items, next: nextChannelCursor(state) }
   }
 
-  private async readSubject(rawId: string, signal?: AbortSignal): Promise<Normalized> {
+  private async readSubject(rawId: string, signal?: AbortSignal): Promise<MobileSubject> {
     await this.ready
     const known = this.store.get(`db-${rawId}`)
     const first: DoubanKind = known?.kind ?? 'movie'
-    let detail: Normalized | undefined
+    let detail: MobileSubject | undefined
     for (const kind of [first, first === 'movie' ? 'tv' : 'movie'] as DoubanKind[]) {
       try {
         detail = await this.fetchJson(
@@ -452,7 +458,11 @@ export class MobileDoubanService {
           value => {
             const normalized = normalize(value, kind)
             if (!normalized || normalized.item.id !== `db-${rawId}`) throw new DataError('NOT_FOUND', 'Douban subject not found')
-            return normalized
+            // Keep the title's own portraits in the response cache only. They
+            // also work when the optional credits request is unavailable.
+            const actors = list(row(value).actors)
+            const portraits = principalCredits({ items: actors }).people
+            return { record: normalized, portraits }
           },
           signal,
         )
@@ -466,7 +476,7 @@ export class MobileDoubanService {
   }
 
   async subject(id: string, signal?: AbortSignal): Promise<MediaItem> {
-    const detail = await this.readSubject(subjectId(id), signal)
+    const { record: detail } = await this.readSubject(subjectId(id), signal)
     const item = { ...detail.item, cast: detail.item.cast?.slice(0, LEAD_ACTORS) }
     return this.present(this.keep([{ ...detail, item }])[0]!)
   }
@@ -476,7 +486,7 @@ export class MobileDoubanService {
     const existing = this.detailFlights.get(rawId)
     if (existing) return existing
     const work = (async () => {
-      const detail = await this.readSubject(rawId)
+      const { record: detail, portraits } = await this.readSubject(rawId)
       const path = `${detail.kind}/${rawId}`
       const [credits, photos] = await Promise.allSettled([
         this.fetchJson(endpoint(`${path}/credits`), DETAIL_TTL, principalCredits),
@@ -488,9 +498,17 @@ export class MobileDoubanService {
       if (cast?.length) enriched.cast = cast
       if (photos.status === 'fulfilled') enriched.backdrop = landscapePhoto(photos.value)
       const item = this.present(this.keep([{ ...detail, item: enriched }])[0]!)
-      const people = principal?.people.map(
-        (person): Credit => ({ ...person, ...(person.photo ? { photo: proxyImageUrl(person.photo) ?? undefined } : {}) }),
-      )
+      if (!principal?.people.length && !portraits.length) return item
+      const participants: Credit[] | undefined = principal?.people.length ? principal.people : cast
+      const people = participants?.map(person => {
+        const actor = portraits.find(entry => person.id ? entry.id === person.id : entry.name === person.name)
+        const photo = person.photo ?? actor?.photo
+        return {
+          ...person,
+          id: person.id ?? actor?.id,
+          photo: photo ? proxyImageUrl(photo) ?? undefined : undefined,
+        }
+      })
       return people?.length ? { ...item, people } : item
     })().finally(() => {
       this.detailFlights.delete(rawId)
@@ -636,7 +654,7 @@ export class MobileDoubanService {
       )
       const ids = suggestedSubjectIds(hints).slice(0, count)
       const settled = await Promise.allSettled(ids.map(id => this.readSubject(id)))
-      const values = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
+      const values = settled.flatMap(r => r.status === 'fulfilled' ? [r.value.record] : [])
       const failed = settled.find(r => r.status === 'rejected')
       if (!values.length && failed) throw failed.reason
       return { values, warning: failed?.reason ?? primaryError }

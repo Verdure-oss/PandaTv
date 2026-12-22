@@ -48,9 +48,13 @@
     top: clamp(42px, 23%, 84px);
   }
 
+  .player__source-notice-track {
+    width: max-content;
+    padding-left: 100%;
+    animation: source-notice-scroll 13s linear both;
+  }
+
   .player__source-notice-pill {
-    position: relative;
-    left: 100%;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -64,7 +68,6 @@
     font-weight: var(--fw-medium);
     line-height: var(--lh-snug);
     white-space: nowrap;
-    animation: source-notice-scroll 13s linear both;
   }
 
   .player__source-notice-icon {
@@ -78,25 +81,29 @@
     color: var(--c-danger);
   }
 
-  .player[data-paused] .player__source-notice-pill,
-  .player[data-waiting] .player__source-notice-pill {
+  .player[data-paused] .player__source-notice-track,
+  .player[data-waiting] .player__source-notice-track {
     animation-play-state: paused;
   }
 
   @keyframes source-notice-scroll {
-    from { left: 100%; transform: translateX(0); }
-    to { left: 0; transform: translateX(-100%); }
+    from { transform: translateX(0); }
+    to { transform: translateX(-100%); }
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .player__source-notice-track {
+      width: auto;
+      padding-left: 0;
+      animation-name: source-notice-still;
+      animation-duration: 8s !important;
+    }
+
     .player__source-notice-pill {
-      left: 0;
       max-width: calc(100% - var(--sp-6));
       margin-inline: auto;
       border-radius: var(--r-md);
       white-space: normal;
-      animation-name: source-notice-still;
-      animation-duration: 8s !important;
     }
 
     @keyframes source-notice-still {

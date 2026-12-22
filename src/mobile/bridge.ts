@@ -137,6 +137,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       playbackRules: () => withPlayback(playback => playback.playbackRules()),
       prepareSwitch: (id, episode, options) => withPlayback(playback => playback.prepareSwitch(id, episode, options)),
       acceptSwitch: (id, episode, selectionId, episodeKey) => withPlayback(playback => playback.acceptSwitch(id, episode, selectionId, episodeKey)),
+      confirmPlayback: (id, episode, line, key) => withPlayback(playback => playback.confirmPlayback(id, episode, line, key)),
       align: input => withPlayback(playback => playback.align(input)),
       playbackFrom: (id, episode, source, quality) => withPlayback(playback => playback.playbackFrom(id, episode, source, quality)),
       onHome: listener => douban.onHome(listener),

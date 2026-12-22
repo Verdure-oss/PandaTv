@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.leanback.widget.BaseGridView
 import androidx.recyclerview.widget.RecyclerView
+import app.panda.tv.data.TitleSearchIndex
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
@@ -279,7 +280,7 @@ class SearchScreen(
                 suggestJob = scope.launch {
                     delay(260L)
                     val titles = runCatching {
-                        if (q.matches(Regex("[a-zA-Z0-9\\s]+"))) nav.app.douban.titleHints(q)
+                        if (TitleSearchIndex.initialQuery(q) != null || q.matches(Regex("[a-zA-Z0-9]"))) nav.app.douban.titleHints(q)
                         else nav.app.douban.suggest(q).map { it.title }
                     }.getOrNull() ?: return@launch
                     if (destroyed || !keyboardShown || input.text.toString().trim() != q) return@launch

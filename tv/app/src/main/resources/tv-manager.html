@@ -67,8 +67,8 @@
     <button id="tab-search" role="tab" aria-selected="false" data-tab="search">搜索</button>
   </nav>
   <section id="pane-route" role="tabpanel">
-    <div class="section-head"><h3>点播线路</h3><div class="item-actions"><button class="quiet" id="upload-drpy" type="button">上传 DRPY 配置</button><button class="quiet" id="add-route" type="button">添加</button></div></div>
-    <p class="muted upload-help" id="drpyUploadHelp">在手机选择或粘贴 DRPY JSON 配置文件上传到电视；仅支持 type:3 的 JavaScript 规则，不支持 JAR。</p>
+    <div class="section-head"><h3>点播线路</h3><div class="item-actions"><button class="quiet" id="upload-drpy" type="button">上传 JS 文件</button><button class="quiet" id="add-route" type="button">添加</button></div></div>
+    <p class="muted upload-help" id="drpyUploadHelp">从手机选择或粘贴 DRPY 脚本，保存后在电视上启用线路。</p>
     <div id="routeList"></div>
   </section>
   <section id="pane-live" role="tabpanel" hidden>
@@ -290,6 +290,17 @@ async function openBuiltIn() {
     showError(error);
   }
 }
+function localDrpyScript(raw) {
+  if (!raw) return '';
+  try {
+    const sites = JSON.parse(raw).sites;
+    const site = sites?.length === 1 && sites[0];
+    if (site?.key === 'panda-local-script' && site.api === 'assets://panda/drpy.js' && typeof site.ext?.script === 'string') {
+      return site.ext.script;
+    }
+  } catch { /* Other local TVBox formats are displayed as stored. */ }
+  return '';
+}
 async function openDetail(kind, id) {
   const revision = openSheet('正在加载');
   try {
@@ -297,6 +308,7 @@ async function openDetail(kind, id) {
     if (sheetRevision !== revision) return;
     const entry = data.detail;
     const isBuiltInDrpy = kind === 'route' && entry.id === BUILTIN_DRPY_ID;
+    const script = kind === 'route' && !entry.url ? localDrpyScript(entry.rawJson) : '';
     $('sheetTitle').textContent = entry.name;
     if (kind === 'route') {
       const order = statusData?.enabledRouteOrder || [];
@@ -325,6 +337,7 @@ async function openDetail(kind, id) {
       }
     }
     if (isBuiltInDrpy) detail('配置内容（只读）', entry.configText || '');
+    else if (script) detail('JS 脚本', script);
     else detail(entry.url ? '地址' : '配置内容', entry.url || entry.rawJson || '');
     if (entry.subRoutes?.length) {
       const label = element('label','子仓');
@@ -356,7 +369,7 @@ async function openDetail(kind, id) {
     }
     if (kind === 'live') $('sheetBody').append(element('p',entry.channelCount + ' 个频道 · ' + entry.groupCount + ' 个分组','muted'));
     if (!isBuiltInDrpy) {
-      $('sheetFooter').append(button('编辑',() => openForm(kind,entry),'primary'));
+      $('sheetFooter').append(button('编辑', () => script ? openDrpyUpload(entry, script) : openForm(kind, entry), 'primary'));
       if (entry.url) $('sheetFooter').append(button('刷新',async () => {
         if (await change('/api/' + kind + '/refresh',{id:entry.id},'已刷新')) openDetail(kind,entry.id);
       }));
@@ -420,44 +433,48 @@ function openForm(kind, entry = {}) {
   },'primary');
   $('sheetFooter').append(button('取消',closeSheet),save);
 }
-function openDrpyUpload() {
-  const revision = openSheet('上传 DRPY 配置');
-  const help = element('p', '从手机选择 DRPY JSON 文件或粘贴配置内容。仅支持 type:3 的 JavaScript 规则，禁止 JAR；文件或内容最大 2 MB。', 'muted upload-help');
+function openDrpyUpload(entry = {}, script = '') {
+  const revision = openSheet(entry.id ? '编辑 DRPY 脚本' : '上传 JS 文件');
+  const help = element('p', '每个 JS 文件对应一个站点，脚本中需定义 var rule = { ... }。', 'muted upload-help');
   help.id = 'drpyHelp';
 
   const name = element('input');
-  name.id = 'drpyName'; name.placeholder = '可选，留空使用配置名称'; name.maxLength = 80; name.autocomplete = 'off';
+  name.id = 'drpyName'; name.value = entry.name || ''; name.placeholder = '留空使用站点名'; name.maxLength = 80; name.autocomplete = 'off';
   const nameLabel = element('label', '线路名称（可选）'); nameLabel.htmlFor = name.id;
 
   const file = element('input');
-  file.id = 'drpyFile'; file.type = 'file'; file.accept = '.json,application/json'; file.setAttribute('aria-describedby', 'drpyFileMeta');
-  const fileLabel = element('label', '选择 DRPY 配置文件'); fileLabel.htmlFor = file.id;
-  const fileMeta = element('div', '支持 .json 文件，最大 2 MB；选择后会读入下方输入框', 'meta');
+  file.id = 'drpyFile'; file.type = 'file'; file.accept = '.js,text/javascript,application/javascript'; file.setAttribute('aria-describedby', 'drpyFileMeta');
+  const fileLabel = element('label', '选择 JS 文件'); fileLabel.htmlFor = file.id;
+  const fileMeta = element('div', '支持 UTF-8 编码的 .js 文件，最大 2 MB', 'meta');
   fileMeta.id = 'drpyFileMeta'; fileMeta.setAttribute('role', 'status');
 
   const raw = element('textarea');
   raw.id = 'drpyRaw'; raw.rows = 10; raw.maxLength = MAX_DRPY_BYTES; raw.spellcheck = false; raw.autocapitalize = 'off';
-  raw.placeholder = '在此粘贴 DRPY JSON 内容'; raw.setAttribute('aria-describedby', 'drpyHelp');
-  const rawLabel = element('label', '或粘贴 DRPY JSON 配置'); rawLabel.htmlFor = raw.id;
+  raw.value = script; raw.placeholder = '在此粘贴 DRPY 脚本'; raw.setAttribute('aria-describedby', 'drpyHelp');
+  const rawLabel = element('label', 'JS 脚本'); rawLabel.htmlFor = raw.id;
 
   $('sheetBody').append(help, nameLabel, name, fileLabel, file, fileMeta, rawLabel, raw);
 
+  let fileName = '';
   file.addEventListener('change', () => {
     const selected = file.files && file.files[0];
     if (!selected) return;
     $('sheetError').hidden = true;
+    file.value = '';
+    raw.value = '';
+    if (name.value === fileName) name.value = '';
+    fileName = '';
+    fileMeta.textContent = '';
+    if (!/\.js$/i.test(selected.name)) {
+      showError(new Error('请选择 .js 文件'));
+      return;
+    }
     if (selected.size === 0) {
-      file.value = '';
-      raw.value = '';
-      fileMeta.textContent = '所选文件为空';
-      showError(new Error('DRPY 配置文件内容为空'));
+      showError(new Error('所选文件为空'));
       return;
     }
     if (selected.size > MAX_DRPY_BYTES) {
-      file.value = '';
-      raw.value = '';
-      fileMeta.textContent = '所选文件超过 2 MB 限制';
-      showError(new Error('DRPY 配置超出大小限制（最大 2 MB）'));
+      showError(new Error('DRPY 脚本超出大小限制（最大 2 MB）'));
       return;
     }
     setBusy(true);
@@ -469,9 +486,8 @@ function openDrpyUpload() {
       settled = true;
       setBusy(false);
       if (sheetRevision !== revision) return;
-      file.value = '';
-      fileMeta.textContent = '读取文件失败，请重试或直接粘贴配置';
-      showError(new Error('无法读取所选文件，请重试或直接粘贴配置'));
+      fileMeta.textContent = '';
+      showError(new Error('无法读取所选文件，请重试或直接粘贴脚本'));
     };
     reader.onload = () => {
       if (settled) return;
@@ -479,23 +495,19 @@ function openDrpyUpload() {
       setBusy(false);
       if (sheetRevision !== revision) return;
       const text = typeof reader.result === 'string' ? reader.result : '';
-      if (!text.trim()) {
-        file.value = '';
-        raw.value = '';
-        fileMeta.textContent = '所选文件内容为空';
-        showError(new Error('DRPY 配置文件内容为空'));
+      fileMeta.textContent = '';
+      if (!text.trim() || /^[{\[]/.test(text.trim())) {
+        showError(new Error('请使用包含 var rule = { ... } 的 DRPY 脚本'));
         return;
       }
       const bytes = utf8Bytes(text);
       if (bytes > MAX_DRPY_BYTES) {
-        file.value = '';
-        raw.value = '';
-        fileMeta.textContent = '所选文件超过 2 MB 限制';
-        showError(new Error('DRPY 配置超出大小限制（最大 2 MB）'));
+        showError(new Error('DRPY 脚本超出大小限制（最大 2 MB）'));
         return;
       }
       raw.value = text;
-      file.value = '';
+      fileName = selected.name.replace(/\.js$/i, '').slice(0, 80);
+      if (!name.value) name.value = fileName;
       fileMeta.textContent = '已读取 ' + selected.name + '（' + formatBytes(bytes) + '），可直接编辑或保存';
       raw.focus();
     };
@@ -507,10 +519,10 @@ function openDrpyUpload() {
 
   const save = button('保存', async () => {
     if (busy) return;
-    const value = raw.value.trim();
-    if (!value) { showError(new Error('请选择或粘贴 DRPY 配置')); raw.focus(); return; }
+    const value = raw.value;
+    if (!value.trim()) { showError(new Error('请选择或粘贴 DRPY 脚本')); raw.focus(); return; }
     if (utf8Bytes(value) > MAX_DRPY_BYTES) {
-      showError(new Error('DRPY 配置超出大小限制（最大 2 MB）'));
+      showError(new Error('DRPY 脚本超出大小限制（最大 2 MB）'));
       raw.focus();
       return;
     }
@@ -518,12 +530,12 @@ function openDrpyUpload() {
     $('sheetError').hidden = true;
     save.textContent = '正在保存';
     try {
-      const result = await request('/api/drpy/save', {name: name.value.trim(), rawJson: value});
+      const result = await request('/api/drpy/save', {id: entry.id, name: name.value.trim(), script: value});
       await loadStatus();
       setBusy(false);
       if (result.id) await openDetail('route', result.id);
       else closeSheet();
-      toast(result.warning ? 'DRPY 配置已保存。' + result.warning : 'DRPY 配置已保存，请启用后使用');
+      toast(result.warning ? '脚本已保存。' + result.warning : entry.enabled ? '脚本已保存' : '脚本已保存，请启用后使用');
     } catch (error) { showError(error); }
     finally { setBusy(false); save.textContent = '保存'; }
   }, 'primary');
@@ -573,7 +585,7 @@ function openCloud(account) {
   },'danger'));
 }
 for (const tab of document.querySelectorAll('[data-tab]')) tab.addEventListener('click',() => switchTab(tab.dataset.tab));
-$('upload-drpy').addEventListener('click', openDrpyUpload);
+$('upload-drpy').addEventListener('click', () => openDrpyUpload());
 $('add-route').addEventListener('click', () => openForm('route'));
 $('add-live').addEventListener('click',() => openForm('live'));
 $('closeSheet').addEventListener('click',closeSheet);

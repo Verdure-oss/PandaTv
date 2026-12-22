@@ -136,6 +136,31 @@ test('a desktop override skips the CDN and invalid or duplicate official sites c
   }
 })
 
+test('a local DRPY script keeps its source, site switch and group after editing and restarting', async () => {
+  const disk = storage()
+  const routes = new DrpyRoutes(disk, neverRead)
+  const script = '\uFEFF// 自编规则\nconst rule = { title: "我的站", host: "https://video.example.org" };\n'
+  const result = await routes.upload('我的线路', script)
+  const group = result.groups.find(entry => entry.kind === 'local')!
+  expect(group.sites).toMatchObject([{ name: '我的站', host: 'video.example.org' }])
+  const site = group.sites[0]
+  const source = (await routes.pool()).sources.find(entry => entry.key === site.sourceKey)!
+  expect(source.api).toBe('assets://panda/drpy.js')
+  expect(JSON.parse(source.custom.plugin!.ext)).toEqual({ script })
+  await routes.setSiteEnabled(site.id, false)
+  const edited = script.replace('我的站', '新站名')
+  await routes.upload('我的线路', edited)
+  const restored = new DrpyRoutes(disk, neverRead)
+  expect(await restored.config(group.id)).toBe(edited)
+  expect((await restored.get()).groups.find(entry => entry.id === group.id)?.sites)
+    .toMatchObject([{ id: site.id, name: '新站名', enabled: false }])
+  const before = disk.read()
+  await expect(restored.upload('我的线路', 'import {dual} from "./dual.js"; export default dual({})')).rejects.toThrow()
+  await expect(restored.upload('我的线路', 'var rule = {')).rejects.toThrow()
+  await expect(restored.upload('我的线路', edited + '\\'.repeat(1_100_000))).rejects.toThrow(extra.drpyStorageLimit)
+  expect(disk.read()).toEqual(before)
+})
+
 test('uploads single-site and multi-site DRPY JSON, updates by name and preserves disabled sites', async () => {
   const disk = storage()
   const routes = new DrpyRoutes(disk, neverRead)
@@ -171,6 +196,38 @@ test('DRPY upload rejects CMS, JAR and collection-only TVBox configurations', as
     .rejects.toThrow(extra.drpyDuplicate)
   await expect(routes.upload('格式', 'not json')).rejects.toThrow(extra.drpyFormat)
   expect((await routes.get()).groups.filter(group => group.kind !== 'builtin')).toEqual([])
+})
+
+test('remote DRPY scripts refresh from the original address and keep the last working source on failure', async () => {
+  const url = 'https://example.org/rules/script.js?channel=stable'
+  const final = new URL('https://cdn.example.org/current.js')
+  const disk = storage()
+  let script = spider('remote', '示例站点').ext.script
+  const read: RouteRead = async target => {
+    expect(target.href).toBe(url)
+    return { url: final, text: script }
+  }
+  const routes = new DrpyRoutes(disk, read)
+  const added = await routes.upload('', url)
+  const group = added.groups.find(entry => entry.kind === 'remote')!
+  expect(group).toMatchObject({ name: '示例站点', url, sites: [{ host: 'video.example.org' }] })
+  expect(JSON.parse(disk.read()!).groups[0]).toMatchObject({ url, baseUrl: final.href })
+  await routes.setSiteEnabled(group.sites[0].id, false)
+  script = spider('remote', '新站名', 'https://v2.example.org').ext.script
+  const restored = new DrpyRoutes(disk, read)
+  const updated = await restored.refresh(group.id)
+  expect(updated.groups.find(entry => entry.id === group.id)).toMatchObject({
+    name: group.name, url, sites: [{ id: group.sites[0].id, enabled: false, name: '新站名', host: 'v2.example.org' }],
+  })
+  const working = script
+  const saved = disk.read()
+  for (script of ['<html>error</html>', JSON.stringify(spider('new', '配置'))]) {
+    await expect(restored.refresh(group.id)).rejects.toThrow(extra.drpyScriptFormat)
+    expect(disk.read()).toBe(saved)
+  }
+  const offline = new DrpyRoutes(disk, neverRead)
+  await expect(offline.refresh(group.id)).rejects.toThrow(extra.drpyNetwork)
+  expect(await offline.config(group.id)).toBe(working)
 })
 
 test('remote DRPY JSON updates atomically and keeps group identity and site switches', async () => {

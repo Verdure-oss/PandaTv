@@ -11,6 +11,8 @@ import app.panda.tv.model.Copy
 
 /** Redraw a fixed viewport above the video surface, including the trailing edge of long notices. */
 internal class SourceNoticeView(ctx: Context) : FrameLayout(ctx) {
+    private var scrolling = TvMotion.enabled(ctx)
+    private val message = Theme.label(ctx, Copy.Player.SOURCE_AD_NOTICE, sp = 20f, maxLines = 0)
     private val banner = LinearLayout(ctx).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 12), Theme.dp(ctx, 4))
@@ -22,10 +24,7 @@ internal class SourceNoticeView(ctx: Context) : FrameLayout(ctx) {
         }
         val size = Theme.dp(ctx, 28)
         addView(badge, LinearLayout.LayoutParams(size, size).apply { rightMargin = Theme.dp(ctx, 8) })
-        addView(Theme.label(ctx, Copy.Player.SOURCE_AD_NOTICE, sp = 20f).apply {
-            setSingleLine()
-            ellipsize = null
-        })
+        addView(message)
     }
     private var elapsedMs = 0L
     private var startedAt: Long? = null
@@ -39,15 +38,22 @@ internal class SourceNoticeView(ctx: Context) : FrameLayout(ctx) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        banner.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), heightMeasureSpec)
+        val available = (MeasureSpec.getSize(widthMeasureSpec) - Theme.dp(context, 48)).coerceAtLeast(0)
+        val widthSpec = if (scrolling) MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            else MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+        banner.measure(widthSpec, heightMeasureSpec)
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), banner.measuredHeight)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        banner.layout(0, 0, banner.measuredWidth, banner.measuredHeight)
+        val x = if (scrolling) 0 else (width - banner.measuredWidth) / 2
+        banner.layout(x, 0, x + banner.measuredWidth, banner.measuredHeight)
     }
 
     fun start() {
+        scrolling = TvMotion.enabled(context)
+        message.setSingleLine(scrolling)
+        requestLayout()
         elapsedMs = 0L
         startedAt = null
         running = true
@@ -85,13 +91,18 @@ internal class SourceNoticeView(ctx: Context) : FrameLayout(ctx) {
             return
         }
         val now = SystemClock.uptimeMillis()
-        if (!paused && startedAt == null) startedAt = now
+        val duration = if (scrolling) 15_000L else 8_000L
+        if (!paused && startedAt == null) {
+            startedAt = now
+            if (!scrolling) postInvalidateDelayed((duration - elapsedMs).coerceAtLeast(0L))
+        }
         val elapsed = elapsedMs + (startedAt?.let { (now - it).coerceAtLeast(0L) } ?: 0L)
-        val fraction = elapsed / 15_000f
-        if (fraction >= 1f) {
+        if (elapsed >= duration) {
             stop()
             return
         }
+        if (!scrolling) return super.dispatchDraw(canvas)
+        val fraction = elapsed.toFloat() / duration
         val checkpoint = canvas.save()
         canvas.translate(width - (width + banner.width) * fraction, 0f)
         super.dispatchDraw(canvas)

@@ -1,9 +1,32 @@
 import { expect, it } from 'vitest'
 import type { MediaItem } from '../src/contract/types'
-import { matchRecord, numbering, parseLines, referenceLine } from '../src/main/playback/service'
+import { matchRecord, numbering, parseLines, rank, referenceLine } from '../src/main/playback/service'
+import { matchedLines } from '../src/shared/playback-rules'
 
 const item: MediaItem = { id: 'db-26647087', title: '三体', year: 2023, region: '中国大陆', type: 'tv', genres: [], poster: null, backdrop: null }
 const raw = { vod_name: '三体第一季', vod_year: '2023–', type_name: '欧美剧', vod_area: '美国' }
+
+it('requires actual episodes for a series on a different shelf and keeps it selectable behind an exact match', () => {
+  const series = { ...item, title: '假面骑士V3', year: 1973, region: '日本' }
+  const record = { vod_name: series.title, vod_year: '1973', vod_area: '日本', type_name: '日韩动漫' }
+  const match = matchRecord(series, record)!
+  expect(match).toEqual({ weak: true, requiresEpisodes: true })
+  const rows = Array.from({ length: 52 }, (_, i) => '第' + String(i + 1).padStart(2, '0') + '集$https://media.example.org/' + i + '.m3u8')
+  const lines = matchedLines(match, parseLines('ffm3u8', rows.join('#')), 52)
+  expect(lines[0].episodes).toHaveLength(52)
+  const exact = { source: { priority: 1 }, lines, dubbed: false, weak: false }
+  const fallback = { ...exact, source: { priority: 100 }, weak: true, categoryFallback: true }
+  expect(rank([fallback, exact])).toEqual([exact, fallback])
+  for (const type_name of ['电影', '未知', '日韩动漫']) {
+    const check = matchRecord(series, { ...record, type_name })!
+    expect(matchedLines(check, parseLines('hls', '正片$https://media.example.org/film.m3u8#第1集$invalid'))).toEqual([])
+    expect(matchedLines(check, parseLines('hls', '第1集预告$https://media.example.org/trailer.m3u8'))).toEqual([])
+  }
+  for (const change of [{ vod_year: '1974' }, { vod_area: '美国' }, { type_name: '里番动漫' }, { type_name: '剧场版' },
+    ...['假面骑士V3对毒蝎帮怪人', '假面骑士V3第二季', '剧场版 假面骑士V3', '假面骑士V3预告', '假面骑士V3花絮'].map(vod_name => ({ vod_name }))]) {
+    expect(matchRecord(series, { ...record, ...change })).toBeUndefined()
+  }
+})
 
 it('rejects another regional adaptation even when its title, season and misreported year match', () => {
   expect(matchRecord(item, raw)).toBeUndefined()

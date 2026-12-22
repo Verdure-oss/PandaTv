@@ -5,9 +5,12 @@ import { Script } from 'node:vm'
 const root = new URL('../resources/drpy/', import.meta.url)
 const manifestUrl = new URL('official-routes.json', root)
 const manifest = JSON.parse((await readFile(manifestUrl, 'utf8')).replace(/^\uFEFF/, ''))
+const examples = [
+  { key: 'changzhang', name: '厂长资源', type: 3, api: 'assets://panda/drpy.js', scriptFile: 'changzhang.js' },
+]
 const encode = value => JSON.stringify(value, null, 2) + '\n'
 const outputs = new Map()
-for (const site of manifest.sites) {
+for (const site of [...manifest.sites, ...examples]) {
   const { key, scriptFile } = site
   if (typeof key !== 'string' || !/^[a-z0-9-]{1,64}$/.test(key) || key === 'official-routes' || outputs.has(key + '.json')) {
     throw new Error('无效或重复的 DRPY 站点标识 ' + key)

@@ -1,13 +1,14 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import type { CustomRoutesSnapshot } from '../shared/custom-routes'
 import type { DrpyGroupSummary, DrpyRoutesSnapshot } from '../shared/drpy-routes'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from '../shared/custom-route-constants'
+import { inspectDrpyScript } from '../shared/drpy-script'
 import { ErrorState, Icon, Spinner, Tabs } from './components'
 import { isMobilePlatform } from './device'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
 import { errorText, useRemote } from './state'
 import type { CloudDriveState } from '../shared/cloud-drives'
 
@@ -29,7 +30,7 @@ const titles: Record<RouteView['kind'], string> = {
   drpyRemove: extra.drpyRemove,
 }
 
-export function RouteSettings() {
+export const RouteSettings = memo(function RouteSettings() {
   const routes = window.panda.routes
   const drpy = window.panda.drpy
   const tvBoxEnabled = Boolean(routes.add)
@@ -66,13 +67,7 @@ export function RouteSettings() {
     else navigate({ kind: 'list' })
   }
 
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      if (!status) back()
-      return true
-    })
-  }, [open, view, status])
+  useBackHandler(open, () => { if (!status) back() })
 
   useEffect(() => {
     if (!open) return
@@ -267,7 +262,7 @@ export function RouteSettings() {
       </Dialog.Viewport>
     </Dialog.Portal>
   </Dialog.Root>
-}
+})
 
 function DrpyView({ snapshot, loading, error, retry }: {
   snapshot?: DrpyRoutesSnapshot
@@ -413,45 +408,48 @@ function DrpyUpload({ busy, feedback, cancel, save }: {
   const [reading, setReading] = useState(false)
   const [problem, setProblem] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
+  const fileLabel = (file: string) => file.replace(/\.js$/i, '').slice(0, MAX_ROUTE_NAME)
   const changeAddress = (address: string) => {
     setInput(address)
-    setName('')
+    if (name === fileLabel(fileName)) setName('')
     setFileName('')
     setProblem('')
   }
   const choose = (file: File | undefined) => {
     if (!file) return
-    if (mobile) changeAddress('')
-    if (file.size > MAX_ROUTE_BYTES) { setProblem(extra.drpyFormat); return }
+    changeAddress('')
+    if (!/\.js$/i.test(file.name)) { setProblem(extra.drpyFileType); return }
+    if (file.size > MAX_ROUTE_BYTES) { setProblem(extra.drpyStorageLimit); return }
     setReading(true)
     const reader = new FileReader()
     reader.onload = () => {
       const content = String(reader.result ?? '')
-      if (mobile && (!content.trim() || /^\s*https?:\/\//i.test(content))) {
-        setProblem(extra.drpyFormat)
+      if (!inspectDrpyScript(content)) {
+        setProblem(extra.drpyScriptFormat)
         return
       }
       setInput(content)
-      const label = file.name.replace(/\.json$/i, '').slice(0, MAX_ROUTE_NAME)
-      setName(current => current || label)
+      setName(current => current || fileLabel(file.name))
       setFileName(file.name)
       setProblem('')
     }
-    reader.onerror = () => setProblem(extra.drpyFileRead)
+    reader.onerror = reader.onabort = () => setProblem(extra.drpyFileRead)
     reader.onloadend = () => setReading(false)
     reader.readAsText(file)
   }
-  const remote = mobile && !fileName
-  const canAdd = !busy && !reading && (remote ? /^https?:\/\/\S+$/i.test(input.trim()) : Boolean(input.trim()))
+  const remote = /^https?:\/\/\S+$/i.test(input.trim())
+  const canAdd = !busy && !reading && (mobile && !fileName ? remote : Boolean(input.trim()))
   const picker = <>
     <button type="button" className={mobile ? 'btn drpy-upload__action' : 'btn btn--primary drpy-upload__action'}
       disabled={busy || reading} onClick={() => fileInput.current?.click()}>{extra.drpyUploadFile}</button>
-    <input ref={fileInput} type="file" accept=".json,application/json" hidden disabled={busy || reading}
+    <input ref={fileInput} type="file" accept=".js,text/javascript,application/javascript" hidden disabled={busy || reading}
       onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; choose(file) }} />
   </>
   return <form className="route-settings__form drpy-upload" onSubmit={event => {
     event.preventDefault()
-    if (canAdd) save(name, input)
+    if (!canAdd) return
+    if (!remote && !inspectDrpyScript(input)) { setProblem(extra.drpyScriptFormat); return }
+    save(name, input)
   }}>
     {mobile ? <>
       {picker}
@@ -472,13 +470,17 @@ function DrpyUpload({ busy, feedback, cancel, save }: {
         </p>
       </section>
       <label>{extra.drpyConfigInput}
-        <textarea className="route-settings__input" value={input} onChange={event => setInput(event.target.value)}
+        <textarea className="route-settings__input" value={input} onChange={event => {
+          const value = event.target.value
+          if (!value || /^\s*https?:\/\//i.test(value)) changeAddress(value)
+          else { setInput(value); setProblem('') }
+        }}
           placeholder={extra.drpyConfigHint} maxLength={MAX_ROUTE_BYTES} autoCapitalize="off" autoCorrect="off" spellCheck={false}
-          rows={6} disabled={busy} />
+          rows={6} disabled={busy || reading} />
       </label>
       <label>{extra.drpyConfigName}
         <input className="route-settings__input" value={name} onChange={event => setName(event.target.value)} maxLength={MAX_ROUTE_NAME}
-          autoComplete="off" spellCheck={false} disabled={busy} />
+          autoComplete="off" spellCheck={false} disabled={busy || reading} />
       </label>
     </>}
     {problem && <p className="route-settings__feedback route-settings__feedback--error" role="alert">{problem}</p>}
@@ -548,13 +550,7 @@ function CloudDrives({ id }: { id: string }) {
     credentialTrigger.current = trigger
     setSelected(provider); setCredential(''); setProblem('')
   }
-  useEffect(() => {
-    if (!selected) return
-    return registerBackHandler(() => {
-      if (!pending) closeCredential()
-      return true
-    })
-  }, [selected, pending])
+  useBackHandler(Boolean(selected), () => { if (!pending) closeCredential() })
   useEffect(() => {
     if (result.loading || pending) return
     const timer = setTimeout(result.reload, 2_000)
@@ -598,12 +594,12 @@ function CloudDrives({ id }: { id: string }) {
               <Dialog.Title className="dialog__title">{selected?.name}{extra.cloudDriveCredential}</Dialog.Title>
               <Dialog.Close className="icon-btn icon-btn--sm" aria-label={t.action.close} disabled={Boolean(pending)}><Icon name="close" /></Dialog.Close>
             </div>
-            <Dialog.Description className="dialog__desc">{fmt(extra.cloudDrivePaste, { kind: selected?.credentialKind ?? 'Cookie' })}</Dialog.Description>
+            <Dialog.Description className="dialog__desc">{extra.cloudDrivePaste}</Dialog.Description>
             <form className="route-settings__form" onSubmit={event => {
               event.preventDefault()
               if (selected) void change(selected, () => routes.saveCloudDrive!(id, selected.provider, credential))
             }}>
-              <label>{selected?.name} {selected?.credentialKind}
+              <label>{selected?.name} {selected?.credentialKind ?? 'Cookie'}
                 <textarea ref={credentialInput} className="route-settings__input" value={credential} onChange={event => setCredential(event.target.value)} rows={4}
                   autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} maxLength={16_384} disabled={Boolean(pending)} required />
               </label>
@@ -638,7 +634,7 @@ function RouteForm({ action, initialName = '', initialInput = '', busy, feedback
   }
   return <form className="route-settings__form" onSubmit={submit}>
     <label>{extra.customRouteName}
-      <input className="route-settings__input" value={name} onChange={event => setName(event.target.value)} maxLength={MAX_ROUTE_NAME} disabled={busy} />
+      <input className="route-settings__input" placeholder={extra.optional} value={name} onChange={event => setName(event.target.value)} maxLength={MAX_ROUTE_NAME} disabled={busy} />
     </label>
     <label>{extra.customRouteConfig}
       <textarea className="route-settings__input" value={input} onChange={event => setInput(event.target.value)}

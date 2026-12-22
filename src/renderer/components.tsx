@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
 import type { IconName } from './icons/names'
@@ -9,7 +9,7 @@ import { t } from '../contract/copy'
 import sprite from './icons/sprite.svg?url'
 import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
-import { episodePath, registerBackHandler } from './router'
+import { episodePath, useBackHandler } from './router'
 import { extra } from '../copy.extra'
 import { isMobilePlatform } from './device'
 
@@ -35,12 +35,16 @@ export function MetaRow({ item, region = false, max = 2, completion = false, cla
   const score = scoreText(item)
   const parts = metaParts(item, { region, genres: max, completion })
   if (!score && !parts.length) return null
-  return <div className={`meta ${className}`}>{score && <span className="meta__score">{score}</span>}{parts.map((part, index) => <span key={`${index}:${part}`}>{part}</span>)}</div>
+  const fields = isMobilePlatform(window.panda?.app.platform) ? parts.flatMap(part => part.split(' / ')) : parts
+  return <div className={`meta ${className}`}>{score && <span className="meta__score">{score}</span>}{fields.map((part, index) => <span key={`${index}:${part}`}>{part}</span>)}</div>
 }
 
 export function IconButton({ name, label, shortcut, onClick, className = '', size, disabled = false, side = 'bottom' }: {
   name: IconName; label: string; shortcut?: string; onClick?: () => void; className?: string; size?: 'sm' | 'lg'; disabled?: boolean; side?: 'top' | 'bottom'
 }) {
+  if (isMobilePlatform(window.panda?.app.platform)) {
+    return <button type="button" className={`icon-btn ${className}`} aria-label={label} disabled={disabled} onClick={onClick}><Icon name={name} size={size} /></button>
+  }
   return <Tooltip.Root>
     <Tooltip.Trigger render={<button type="button" disabled={disabled} />} className={`icon-btn ${className}`} aria-label={label} onClick={onClick} disabled={disabled}><Icon name={name} size={size} /></Tooltip.Trigger>
     <Tooltip.Portal><Tooltip.Positioner className="layer-tooltip" side={side} sideOffset={POPUP_OFFSET_PX}>
@@ -51,6 +55,7 @@ export function IconButton({ name, label, shortcut, onClick, className = '', siz
 
 /** Design tooltip for a trigger that is not an icon button (links, overlay buttons). */
 export function Tip({ label, shortcut, side = 'bottom', children }: { label: string; shortcut?: string; side?: 'top' | 'bottom'; children: ReactElement }) {
+  if (isMobilePlatform(window.panda?.app.platform)) return children
   return <Tooltip.Root>
     <Tooltip.Trigger render={children} />
     <Tooltip.Portal><Tooltip.Positioner className="layer-tooltip" side={side} sideOffset={POPUP_OFFSET_PX}>
@@ -69,8 +74,9 @@ export function EmptyState({ icon = 'film', text, children, alert = false }: { i
 
 export function ErrorState({ error, retry, context }: { error: unknown; retry?: () => void; context?: string }) {
   const message = errorText(error)
-  const offline = !navigator.onLine || message === t.state.offline
-  return <EmptyState icon={offline ? 'wifi-off' : 'cloud-off'} text={context ? `${context} · ${message}` : message} alert>{retry && <button className="btn" onClick={retry}>{t.action.retry}</button>}</EmptyState>
+  const offline = !navigator.onLine || message === t.state.offline || message === extra.networkError
+  const text = context && !isMobilePlatform(window.panda?.app.platform) ? `${context} · ${message}` : context ?? message
+  return <EmptyState icon={offline ? 'wifi-off' : 'cloud-off'} text={text} alert>{retry && <button className="btn" onClick={retry}>{t.action.retry}</button>}</EmptyState>
 }
 
 export function SkeletonCard({ wide = false }: { wide?: boolean }) {
@@ -87,13 +93,13 @@ export function PosterBox({ item, className, fallback = true }: { item: MediaIte
   return <div className={`poster ${className}`}><MediaImage src={item.poster} eager fallback={fallback ? <span className="card__fallback">{item.title}</span> : null} /></div>
 }
 
-export function MediaCard({ item, wide = false }: { item: MediaItem; wide?: boolean }) {
+export const MediaCard = memo(function MediaCard({ item, wide = false }: { item: MediaItem; wide?: boolean }) {
   const status = statusText(item)
   const score = scoreText(item)
-  const sub = cardSub(item)
+  const sub = !item.tagline && isMobilePlatform(window.panda?.app.platform) ? item.genres.join(' ') : cardSub(item)
   return <div className={`card${wide ? ' card--wide' : ''}`} data-id={item.id}>
     <a className="card__link" href={`#/detail/${item.id}`}>
-      <div className="card__media">
+      <div className="card__media" data-status={dataAttr(status)}>
         <MediaImage src={wide ? wideImage(item) : item.poster} className="card__img" fallback={<span className="card__fallback">{item.title}</span>} />
         {item.tag && <span className="tag">{item.tag}</span>}{status && <span className="card__status">{status}</span>}{score && <span className="card__score">{score}</span>}
       </div>
@@ -101,7 +107,7 @@ export function MediaCard({ item, wide = false }: { item: MediaItem; wide?: bool
     </a>
     <div className="card__over"><a className="card__play" href={`#/play/${item.id}`} aria-label={`${t.action.play} ${item.title}`} tabIndex={-1}><Icon name="play" /></a></div>
   </div>
-}
+})
 
 export function HistoryRemoveButton({ history, label, compact = false }: { history: HistoryEntry; label: string; compact?: boolean }) {
   const { dispatch } = useUser()
@@ -128,7 +134,7 @@ export function ContinueCard({ item, history }: { item: MediaItem; history: Hist
       <div className="card__media"><MediaImage src={wideImage(item)} className="card__img" fallback={<span className="card__fallback">{item.title}</span>} />
         {history.duration > 0 && <span className="card__progress"><i style={{ '--p': `${progressPercent(history)}%` } as CSSProperties} /></span>}
       </div>
-      <div className="card__title" title={item.title}>{item.title}</div>{progress && <div className="card__sub">{progress}</div>}
+      <div className="card__title" title={item.title}>{item.title}</div>{progress && <div className="card__sub">{mobile ? progress.replace(' · ', ' ') : progress}</div>}
     </a>
     <div className="card__over"><span className="card__play card__play--center" aria-hidden="true"><Icon name="play" /></span><HistoryRemoveButton history={history} compact label={`${t.action.remove} ${item.title}`} /></div>
   </div>
@@ -153,7 +159,8 @@ export function Shelf({ title, more, wide = false, children }: { title: string; 
   const [edge, setEdge] = useState({ start: true, end: false })
   useEffect(() => {
     const el = track.current
-    if (!el) return
+    // The edge flags control desktop arrows. Phones and tablets scroll natively.
+    if (!el || isMobilePlatform(window.panda?.app.platform)) return
     const sync = () => {
       const start = el.scrollLeft < SHELF_EDGE_PX
       const end = el.scrollLeft + el.clientWidth > el.scrollWidth - SHELF_EDGE_PX
@@ -222,15 +229,9 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
   items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; disabled?: boolean; portalContainer?: HTMLElement | null
 }) {
   const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      setOpen(false)
-      return true
-    })
-  }, [open])
-  // Older WebViews lack the weak references used by the popover focus manager.
-  if (typeof WeakRef === 'undefined') {
+  useBackHandler(open, () => setOpen(false))
+  // Keep the native control for WebViews without pointer events.
+  if (typeof PointerEvent === 'undefined') {
     const selected = items.findIndex(item => item.value === value)
     return <label className={className} style={{ position: 'relative' }}>
       {children}
@@ -319,9 +320,11 @@ export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1,
 /** A person with an id leads to their works; without one (a title that names its cast only) they are a name. */
 export function Cast({ people }: { people?: Credit[] }) {
   if (!people?.length) return null
+  // WebKit can defer even the visible portraits inside two nested scrollers.
+  const mobile = isMobilePlatform(window.panda?.app.platform)
   return <section className="section"><header className="section__head"><h2 className="section__title">{t.detail.cast}</h2></header><div className="section__body"><ul className="cast">{people.map((person, index) => {
     const key = `${index}:${person.name}`
-    const body = <><span className="cast__avatar"><MediaImage src={person.photo} fallback={avatarText(person.name)} /></span><span className="cast__name" title={person.name}>{person.name}</span>{person.role && <span className="cast__role" title={person.role}>{person.role}</span>}</>
+    const body = <><span className="cast__avatar"><MediaImage src={person.photo} eager={mobile} fallback={avatarText(person.name)} /></span><span className="cast__name" title={person.name}>{person.name}</span>{person.role && <span className="cast__role" title={person.role}>{person.role}</span>}</>
     return person.id ? <li key={key}><a className="cast__item" href={`#/person/${person.id}`}>{body}</a></li> : <li className="cast__item" key={key}>{body}</li>
   })}</ul></div></section>
 }

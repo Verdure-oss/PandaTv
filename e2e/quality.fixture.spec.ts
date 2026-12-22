@@ -147,7 +147,7 @@ test('settings checks and downloads the published platform installer through the
   await expect(page.getByRole('button', { name: actionLabel })).toBeVisible()
 })
 
-test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules and plays while built-in DRPY is disabled', async () => {
+test('desktop imports local and remote DRPY scripts, refreshes and plays while built-in DRPY is disabled', async () => {
   const { page, network } = desktop
   const savedPath = join(desktop.dir, 'user-data', 'drpy-routes-v1.json')
   await page.locator('a[href="#/settings"]').click()
@@ -170,7 +170,8 @@ test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules
   const uploadButton = addDialog.getByRole('button', { name: extra.drpyUploadFile, exact: true })
   await expect(uploadButton).toBeVisible()
   await expect(uploadButton).toBeEnabled()
-  await addDialog.getByLabel(extra.drpyConfigInput).fill('https://c.catalog.qa.example.org/drpy.json')
+  await addDialog.getByLabel(extra.drpyConfigInput).fill('https://c.catalog.qa.example.org/drpy.js')
+  await addDialog.getByLabel(extra.drpyConfigName).fill('远程 DRPY')
   await addDialog.getByRole('button', { name: extra.drpyUploadSubmit, exact: true }).click()
   await expect(settings).toBeVisible()
 
@@ -181,7 +182,7 @@ test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules
   await remoteRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: '远程 DRPY' }), exact: true }).click()
 
   let detail = page.getByRole('dialog', { name: extra.drpyDetailTitle })
-  await expect(detail.getByLabel(extra.drpyRemoteUrl)).toHaveValue('https://c.catalog.qa.example.org/drpy.json')
+  await expect(detail.getByLabel(extra.drpyRemoteUrl)).toHaveValue('https://c.catalog.qa.example.org/drpy.js')
   await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(/a\.catalog\.qa\.example\.org/)
   const disableRemoteSite = fmt(extra.drpyDisableSiteNamed, { name: '远程站点' })
   const enableRemoteSite = fmt(extra.drpyEnableSiteNamed, { name: '远程站点' })
@@ -210,15 +211,23 @@ test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules
     "  lazy: async function(input, ctx) { return { parse: 0, url: 'https://b.media.qa.example.org/drpy.mp4' }; },",
     '};',
   ].join('\n')
-  const local = { name: '本地 DRPY', sites: [{ key: 'local', name: '本地站点', type: 3, api: 'assets://panda/drpy.js', ext: { script } }] }
   await settings.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
   addDialog = page.getByRole('dialog', { name: extra.customRouteAddTitle })
-  await addDialog.locator('input[type=file]').setInputFiles({
-    name: 'local-drpy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(local)),
+  const file = addDialog.locator('input[type=file]')
+  await expect(file).toHaveAttribute('accept', /^\.js,/)
+  const oldConfig = JSON.stringify({ key: 'local', type: 3, api: 'assets://panda/drpy.js', ext: { script } })
+  await addDialog.getByLabel(extra.drpyConfigInput).fill(oldConfig)
+  await addDialog.getByRole('button', { name: extra.drpyUploadSubmit, exact: true }).click()
+  await expect(addDialog.getByRole('alert')).toHaveText(extra.drpyScriptFormat)
+  await file.setInputFiles({ name: 'local-drpy.json', mimeType: 'application/json', buffer: Buffer.from(oldConfig) })
+  await expect(addDialog.getByRole('alert')).toHaveText(extra.drpyFileType)
+  await expect(addDialog.getByRole('button', { name: extra.drpyUploadSubmit })).toBeDisabled()
+  await file.setInputFiles({
+    name: 'local-drpy.js', mimeType: 'text/javascript', buffer: Buffer.from(script),
   })
-  await expect(addDialog.getByLabel(extra.drpyConfigInput)).toHaveValue(JSON.stringify(local))
+  await expect(addDialog.getByLabel(extra.drpyConfigInput)).toHaveValue(script)
   await expect(addDialog.getByLabel(extra.drpyConfigName)).toHaveValue('local-drpy')
-  await expect(addDialog.getByText(fmt(extra.drpyFileSelected, { name: 'local-drpy.json' }), { exact: true })).toBeVisible()
+  await expect(addDialog.getByText(fmt(extra.drpyFileSelected, { name: 'local-drpy.js' }), { exact: true })).toBeVisible()
   const uploadBox = await addDialog.getByRole('button', { name: extra.drpyUploadFile, exact: true }).boundingBox()
   const textareaBox = await addDialog.getByLabel(extra.drpyConfigInput).boundingBox()
   expect(uploadBox && textareaBox).toBeTruthy()
@@ -248,7 +257,7 @@ test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules
   await expect(detail.getByRole('button', { name: enableLocalSite, exact: true })).toBeVisible()
   await detail.getByRole('button', { name: enableLocalSite, exact: true }).click()
   await expect(detail.getByRole('button', { name: disableLocalSite, exact: true })).toBeVisible()
-  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(JSON.stringify(local))
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(script)
 
   const saved = JSON.parse(readFileSync(savedPath, 'utf8'))
   expect(saved.enabled).toBe(false)
@@ -274,8 +283,21 @@ test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules
   await settings.getByRole('button', { name: '禁用「内置第三方片源」', exact: true }).click()
   await expect(settings.getByRole('button', { name: '启用「内置第三方片源」', exact: true })).toBeVisible()
   await settings.getByRole('button', { name: t.action.close, exact: true }).click()
+  network.state.failNextPlayback = true
+  const notices = await page.evaluateHandle(() => {
+    const seen = new Set<string>()
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('.player__error')) seen.add('error')
+      if (document.body.textContent?.includes('正在重新连接')) seen.add('reconnecting')
+    })
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+    return { seen, observer }
+  })
   await openFixturePlayer(page)
   await playing(page)
+  expect(network.calls.filter(call => call.path === '/drpy.mp4' && call.range === 'bytes=0-16383')).toHaveLength(2)
+  expect(await notices.evaluate(({ seen, observer }) => { observer.disconnect(); return [...seen] })).toEqual([])
+  await notices.dispose()
   const sources = await page.evaluate(() => window.panda.data.sources('db-2001', 1))
   expect(sources.list.map(source => source.name)).toContain('本地站点')
   await expect(page.locator('.player__error')).toBeHidden()
@@ -431,15 +453,15 @@ test('the player adds late lines and episodes while the current video keeps play
   try {
     await openFixturePlayer(page)
     await clickPlayerControl(page, extra.line)
-    await expect(page.getByRole('menuitemradio')).toHaveCount(1)
-    await expect(page.getByRole('menuitemradio')).toContainText('线路乙')
+    await expect(page.getByRole('menuitemradio')).toHaveCount(2)
+    await expect(page.getByRole('menuitemradio', { checked: true })).toContainText('自动选择 · 线路乙')
     await page.keyboard.press('Escape')
     await page.locator('.player__video').evaluate(v => Reflect.set(v, 'catalogueNode', true))
     const original = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
     a(); c()
     await clickPlayerControl(page, extra.line)
-    await expect(page.getByRole('menuitemradio')).toHaveCount(3)
-    await expect(page.getByRole('menuitemradio', { name: /线路丙/ })).toBeVisible()
+    await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+    await expect(page.getByRole('menuitemradio', { name: '线路丙', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
     await clickPlayerControl(page, '选集')
     await expect(page.locator('a.ep[href="#/play/db-2001/5"]')).toBeVisible()
@@ -665,9 +687,12 @@ test('a decoder error after an HLS seek resumes at the interrupted position', as
   const { page, network } = desktop
   network.state.damagedSegments = ['segment-032.ts']
   await openFixturePlayer(page)
+  const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
+  const original = await current()
   await page.locator('.seek').press('PageUp')
   await playing(page, 66, 25000)
   expect(network.state.damagedSegments).toEqual([])
+  expect(await current()).toBe(original)
   await expect(page.locator('.player__error')).toBeHidden()
   await page.keyboard.press('k')
   await expect(page.locator('.player__video')).toHaveJSProperty('paused', true)
@@ -981,6 +1006,11 @@ test('real HLS decoding completes episode source seek exit and resume transition
   await page.locator('.detail__actions a[href^="#/play/db-2001"]').click()
   await playing(page, 59)
   expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
+  await clickPlayerControl(page, extra.line)
+  await expect(page.getByRole('menuitemradio', { checked: true })).toHaveText('线路乙')
+  await page.getByRole('menuitemradio', { name: extra.automaticLine, exact: true }).click()
+  await expect.poll(() => page.evaluate(async () => (await window.panda.data.sources('db-2001', 2)).manual)).toBeFalsy()
+  await playing(page, 59)
   writeFileSync(join(dir, 'playback-cycle.json'), JSON.stringify({ history, quality: await page.locator('.player__video').evaluate(v => ({ frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames })) }, null, 2))
 })
 

@@ -356,9 +356,16 @@ const vectors = {
       ],
       null,
     ].map(value => ({ input: value, ids: suggestedSubjectIds(value) })),
-    queries: ['LBXX', 'lbxx', 'L B X X', 'ＣＱＳＬ', 'ZHC', 'AQZC', 'BBSMX', 'ST', 'XSKDJS', '三体', 'x'].map(query => ({ query, initial: initialQuery(query) ?? null, terms: titleIndex.terms(query) })),
+    queries: ['LBXX', 'lbxx', 'L B X X', 'ＣＱＳＬ', 'ZHC', 'AQZC', 'BBSMX', 'ST', 'XSKDJS', '三体', 'x',
+      'la bi xiao xin', 'chongqingsenlin', 'zhenhuanzhuan', "chang'andelizhi", 'nüerguo', 'huanzhugege',
+      'nihaolihuanying', 'liulangdiqiu2', 'ELEWNDOL', 'erlingerwuniandeoulu', 'mingzhentankenanbaiwanmeiyuandewulengxing', 'Interstellar',
+    ].map(query => ({ query, initial: initialQuery(query) ?? null, terms: titleIndex.terms(query) })),
     matches: [
       { title: '蜡笔小新', query: 'LBXX' }, { title: '蜡筆小新：剧场版', query: 'lbxx' },
+      { title: '蜡笔小新', query: 'labixiaoxin' }, { title: '蜡笔小新：剧场版', query: 'labixiaoxin' },
+      { title: '甄嬛传', query: 'zhenhuanzhuan' }, { title: '你好，李焕英', query: 'lihuanying' },
+      { title: '长安的荔枝', query: 'changandelizhi' }, { title: '驴得水', query: 'lvdeshui' },
+      { title: '二〇二五年的欧陆', query: 'ELEWNDOL' }, { title: '二〇二五年的欧陆', query: 'erlingerwuniandeoulu' },
       { title: '蜡笔小新：好别致的影分身', query: 'LBXX' }, { title: '重庆森林', query: 'CQSL' },
       { title: '甄嬛传', query: 'ZHC' }, { title: '阿Q正传', query: 'AQZC' },
       { title: '爱情公寓', query: 'AQGY' }, { title: '海绵宝宝 第十二季', query: 'HMBB' },
@@ -473,6 +480,11 @@ const vectors = {
       extras263: runOf(serialWithExtras, { name: '斗罗大陆1', first: 235, last: 263 })!.episodes.map(e => ({ title: e.title, number: e.number })),
     },
     matchRecord: [
+      ...['日韩动漫', '日本剧', '预告', '里番动漫', '剧场版', '未知'].map(type_name => {
+        const item = { ...baseItem, title: '假面骑士V3', year: 1973, region: '日本' };
+        const raw = { vod_name: item.title, vod_year: '1973', type_name, vod_area: '日本' };
+        return { item, raw, hints: {}, output: matchRecord(item, raw) ?? null };
+      }),
       ...['美国', '内地', '香港', '中国香港 / 中国大陆', '', '欧美'].map(area => {
         const raw = { vod_name: '三体第一季', vod_year: '2023–', type_name: '欧美剧', vod_area: area };
         return { item: baseItem, raw, hints: {}, output: matchRecord(baseItem, raw) ?? null };

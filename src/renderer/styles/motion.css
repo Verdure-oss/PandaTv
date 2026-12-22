@@ -76,7 +76,8 @@
 
   /* 系统开启"减弱动态效果"时：全部瞬间完成 */
   @media (prefers-reduced-motion: reduce) {
-    *,
+    /* Timed comments use the transition as their media clock. */
+    *:not([data-line-index]):not(.player__source-notice-track),
     *::before,
     *::after {
       scroll-behavior: auto !important;

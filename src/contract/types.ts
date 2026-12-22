@@ -141,6 +141,9 @@ export interface Playback {
   url: string
   /** 选源的稳定标识 */
   sourceKey?: string
+  /** 跨集稳定的站点和线路标识，首帧播出后才用于后续选线。 */
+  lineKey?: string
+  drpy?: boolean
   /** 是否选中了应用的默认线路 */
   builtIn?: boolean
   builtinDrpy?: boolean
@@ -161,7 +164,7 @@ export interface Playback {
   /** 源侧媒体总时长（秒）。HLS 为过滤后 #EXTINF 总和，mp4 为 moov/mvhd。缺失表示判据不可得 */
   duration?: number
   /** duration 的来源。missing 表示采集失败，不产生数值 */
-  durationSource?: 'hls-extinf' | 'mp4-moov' | 'missing'
+  durationSource?: 'hls-extinf' | 'mp4-moov' | 'media-element' | 'missing'
   /** 参与偏移缓存键的清单指纹（过滤后文本的稳定摘要），不面向用户 */
   manifestFingerprint?: string
   /** 选源时的档案提示，用于播放页标注降级清晰度与诊断 */

@@ -166,7 +166,7 @@ const DesktopDanmuOverlay = memo(function DesktopDanmuOverlay({ videoRef, commen
 
     const tick = (now: number) => {
       rafId = 0
-      if (!enabled || document.hidden || video.paused || video.ended) return
+      if (!enabled || document.hidden || video.paused || video.ended || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return
       const { width, height } = viewportRef.current
       if (width > 0 && height > 0) {
         engine.draw(ctx, frameTime(now), width, height, renderOptions(optionsRef.current, viewportRef.current, mobile, mini))
@@ -207,7 +207,8 @@ const DesktopDanmuOverlay = memo(function DesktopDanmuOverlay({ videoRef, commen
       video.addEventListener('resize', resize)
       video.addEventListener('emptied', resize)
     }
-    video.addEventListener('play', startLoop)
+    video.addEventListener('waiting', stopLoop)
+    video.addEventListener('canplay', startLoop)
     video.addEventListener('playing', startLoop)
     video.addEventListener('pause', stopLoop)
     video.addEventListener('ended', stopLoop)
@@ -224,7 +225,8 @@ const DesktopDanmuOverlay = memo(function DesktopDanmuOverlay({ videoRef, commen
       video.removeEventListener('loadedmetadata', resize)
       video.removeEventListener('resize', resize)
       video.removeEventListener('emptied', resize)
-      video.removeEventListener('play', startLoop)
+      video.removeEventListener('waiting', stopLoop)
+      video.removeEventListener('canplay', startLoop)
       video.removeEventListener('playing', startLoop)
       video.removeEventListener('pause', stopLoop)
       video.removeEventListener('ended', stopLoop)

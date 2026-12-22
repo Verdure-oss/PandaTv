@@ -277,11 +277,48 @@ final class PandaShellTests: XCTestCase {
     XCTAssertEqual(String(data: m3u8Data, encoding: .utf8), m3u8)
   }
 
-  func testAirPlayRelayServesOnlyPreparedMediaAndRevokesItOnStop() throws {
-    func encoded(_ address: String) -> String {
-      Data(address.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
-        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+  private func encoded(_ address: String) -> String {
+    Data(address.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+  }
+
+  func testExtensionlessMP4ProbeAndSeeking() throws {
+    let video = Data([0, 0, 0, 24]) + Data("ftypisom0000isommp42".utf8)
+    try video.write(to: tempDir.appendingPathComponent("web/clip"))
+    let base = "\(server.origin)/__panda/seg/\(testKey)?u="
+    let segment = base + encoded(server.origin + "/clip")
+    let mp4 = try XCTUnwrap(URL(string: segment + "&format=mp4"))
+    var request = URLRequest(url: mp4)
+    request.httpMethod = "HEAD"
+    let (body, response) = try syncRequest(request)
+    XCTAssertEqual(response.statusCode, 200)
+    XCTAssertEqual(response.mimeType, "video/mp4")
+    XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Length"), String(video.count))
+    XCTAssertTrue(body.isEmpty)
+
+    request.httpMethod = "GET"
+    for range in [0...1, 4...7, 12...(video.count - 1)] {
+      let bounds = "\(range.lowerBound)-\(range.upperBound)"
+      request.setValue("bytes=\(bounds)", forHTTPHeaderField: "Range")
+      let (bytes, partial) = try syncRequest(request)
+      XCTAssertEqual(partial.statusCode, 206)
+      XCTAssertEqual(partial.mimeType, "video/mp4")
+      XCTAssertEqual(partial.value(forHTTPHeaderField: "Content-Range"), "bytes \(bounds)/\(video.count)")
+      XCTAssertEqual(partial.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+      XCTAssertEqual(partial.value(forHTTPHeaderField: "Content-Length"), String(range.count))
+      XCTAssertEqual(bytes, video[range])
     }
+    let raw = try XCTUnwrap(URL(string: segment))
+    XCTAssertEqual(try syncRequest(URLRequest(url: raw)).1.mimeType, "application/octet-stream")
+    let html = try XCTUnwrap(URL(string: base + encoded(server.origin + "/index.html") + "&format=mp4"))
+    XCTAssertEqual(try syncRequest(URLRequest(url: html)).1.mimeType, "text/html")
+    let invalid = try XCTUnwrap(URL(string: "\(server.origin)/__panda/seg/invalid?format=mp4"))
+    var unauthorized = URLRequest(url: invalid)
+    unauthorized.httpMethod = "HEAD"
+    XCTAssertEqual(try syncRequest(unauthorized).1.statusCode, 401)
+  }
+
+  func testAirPlayRelayServesOnlyPreparedMediaAndRevokesItOnStop() throws {
     let segment = "\(server.origin)/__panda/seg/\(testKey)?u=\(encoded(server.origin + "/index.html"))"
     let playlist = """
       #EXTM3U

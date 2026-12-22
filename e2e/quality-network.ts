@@ -46,7 +46,7 @@ export async function qualityNetwork() {
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false,
     episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, damagedSegments: [] as string[],
-    drpyHost: 'https://a.catalog.qa.example.org',
+    drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false,
   }
   const held = new Set<() => void>()
   let segmentsAfterFirst: Promise<void> | undefined
@@ -153,11 +153,9 @@ export async function qualityNetwork() {
     }
     if (host.includes('.catalog.qa.')) {
       const source = host[0] as Source
-      if (url.pathname === '/drpy.json') {
-        json(res, { name: '远程 DRPY', sites: [{
-          key: 'remote', name: '远程站点', type: 3, api: 'assets://panda/drpy.js',
-          ext: { script: `var rule = { host: '${state.drpyHost}' };` },
-        }] })
+      if (url.pathname === '/drpy.js') {
+        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+        res.end(`var rule = { title: '远程站点', host: '${state.drpyHost}' };`)
         return
       }
       if (url.pathname === '/routes.json') {
@@ -236,7 +234,8 @@ export async function qualityNetwork() {
       const relative = url.pathname.endsWith('.mp4') ? `${quality}/playback.mp4` : url.pathname.replace(/^\//, '')
       // These sources pass the 16 KiB file-head probe, but the decoder receives nothing it
       // can open. This is the failure a probe cannot predict that the player has to recover from.
-      if ('abc'.indexOf(source) < state.undecodableSources && relative.endsWith('.mp4') && req.headers.range !== 'bytes=0-16383') {
+      if ((state.failNextPlayback || 'abc'.indexOf(source) < state.undecodableSources) && relative.endsWith('.mp4') && req.headers.range !== 'bytes=0-16383') {
+        state.failNextPlayback = false
         record.status = 200
         res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': 0 })
         res.end()

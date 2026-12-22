@@ -5,7 +5,7 @@ import { DoubanDataSource } from '../src/main/data/douban'
 import { WorkLimiter, isPublicAddress, validatePublicUrl } from '../src/main/playback/network'
 import { filterPlaylist } from '../src/main/playback/filter'
 import { loadSourceRules } from '../scripts/local-source-rules'
-import { initialQuery, suggestedSubjectIds, titleSearchScore, type InitialsDictionary } from '../src/shared/title-search'
+import { initialQuery, suggestedSubjectIds, titleSearchScore, TitleSearchIndex, type InitialsDictionary } from '../src/shared/title-search'
 
 const endpoint = 'https://m.douban.com/rexxar/api/v2/movie/41'
 it('keeps verified hot searches when one chart is down and reports a total outage', async () => {
@@ -259,6 +259,15 @@ it('initials are real query hints with correct Chinese numeric and polyphonic ma
   expect(Number.isFinite(titleSearchScore('重庆森林', 'CQSL', dictionary))).toBe(true)
   expect(Number.isFinite(titleSearchScore('重庆森林', 'ZQSL', dictionary))).toBe(true)
   expect(titleSearchScore('三体', '三体', dictionary)).toBeLessThan(titleSearchScore('三体', 'ST', dictionary))
+  const index = new TitleSearchIndex(dictionary, readFileSync('resources/search-titles.tsv', 'utf8'))
+  for (const [input, title] of [['LBXX', '蜡笔小新'], ['la bi xiao xin', '蜡笔小新'], ['zhenhuanzhuan', '甄嬛传'],
+    ['chongqingsenlin', '重庆森林'], ['changandelizhi', '长安的荔枝'], ['lvdeshui', '驴得水'], ['nüerguo', '女儿国'],
+    ['ELEWNDOL', '二〇二五年的欧陆'], ['erlingerwuniandeoulu', '二〇二五年的欧陆'],
+    ['liulangdiqiu2', '流浪地球2'], ['nihaolihuanying', '你好李焕英'], ['mingzhentankenanbaiwanmeiyuandewulengxing', '名侦探柯南百万美元的五棱星']]) {
+    expect(index.hints(input)[0]).toBe(title)
+    expect(index.score(title, input)).toBeLessThan(index.score(title + '剧场版', input))
+  }
+  expect(index.hints('Interstellar')).toEqual([])
   expect(suggestedSubjectIds([
     { id: '41', type: 'movie', url: 'https://movie.douban.com/subject/41/' },
     { id: '41', type: 'movie', url: 'https://movie.douban.com/subject/41/' },
